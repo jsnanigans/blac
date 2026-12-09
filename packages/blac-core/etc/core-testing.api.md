@@ -12,6 +12,9 @@ export function blacTestSetup(): void;
 
 // Warning: (ae-forgotten-export) The symbol "StateContainerConstructor" needs to be exported by the entry point testing.d.ts
 //
+// @public
+export function clearStubDeps(instance: StateContainerInstance): void;
+
 // @public (undocumented)
 export function createCubitStub<T extends StateContainerConstructor>(
   BlocClass: T,

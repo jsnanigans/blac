@@ -14,6 +14,7 @@ import {
   overrideEnsure,
   createCubitStub,
   setStubDeps,
+  clearStubDeps,
   withBlocState,
   withBlocMethod,
   flush,
@@ -265,7 +266,7 @@ it('reacts to a wired dependency', () => {
 
 `args` and `deps` can be combined with `state` and `methods` in the same call.
 
-### `setStubDeps(instance, deps)`
+### `setStubDeps(instance, deps)` / `clearStubDeps(instance)`
 
 ```ts
 function setStubDeps<B extends StateContainerInstance>(
@@ -275,6 +276,8 @@ function setStubDeps<B extends StateContainerInstance>(
 ```
 
 Changes a stub's deps after it was created and fires `onDepsChanged`, for example to simulate a component re-rendering with new props. It writes the same slice as `createCubitStub({ deps })`, and **replaces** it: keys you leave out are dropped and read back as `undefined`, so pass every key you want to keep. Passing an identical slice is a no-op.
+
+`clearStubDeps(instance)` withdraws that slice (the consumer unmounting): its keys read back as `undefined` and `onDepsChanged` fires.
 
 ```ts
 it('reacts when the element changes', () => {

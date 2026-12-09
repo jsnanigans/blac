@@ -8,6 +8,7 @@ import { blac } from './decorators';
 import { clearAll } from './registry';
 import {
   blacTestSetup,
+  clearStubDeps,
   createCubitStub,
   flush,
   registerOverride,
@@ -179,6 +180,24 @@ describe('setStubDeps', () => {
     setStubDeps(stub, { el });
 
     expect(stub.changes.length).toBe(1);
+  });
+});
+
+describe('clearStubDeps', () => {
+  it('withdraws the stub deps and fires onDepsChanged', () => {
+    const el = { id: 1 };
+    const stub = createCubitStub(CanvasBloc, { deps: { el } });
+    clearStubDeps(stub);
+
+    expect(stub.deps).toEqual({ el: undefined });
+    expect(stub.changes[1]).toEqual([{ el: undefined }, { el }]);
+  });
+
+  it('is a no-op when no deps were set', () => {
+    const stub = createCubitStub(CanvasBloc);
+    clearStubDeps(stub);
+
+    expect(stub.changes.length).toBe(0);
   });
 });
 

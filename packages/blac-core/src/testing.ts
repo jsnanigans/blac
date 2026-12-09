@@ -1,7 +1,12 @@
 import type { Cubit } from './core/Cubit';
 import { getStateChangeCount } from './core/StateContainer';
 import { StateContainerRegistry } from './core/StateContainerRegistry';
-import { APPLY_DEPS, INIT_CONFIG, INSERT_INSTANCE } from './core/symbols';
+import {
+  APPLY_DEPS,
+  INIT_CONFIG,
+  INSERT_INSTANCE,
+  REMOVE_DEPS_OWNER,
+} from './core/symbols';
 import { ensure, getRegistry, setRegistry } from './registry';
 import { resolveInstanceKey } from './registry/acquire';
 import type {
@@ -151,6 +156,15 @@ export function setStubDeps<B extends StateContainerInstance>(
   deps: Partial<B['deps']>,
 ): void {
   (instance as any)[APPLY_DEPS](TESTING_DEPS_OWNER, deps);
+}
+
+/**
+ * Withdraws the deps written by `createCubitStub({ deps })` / `setStubDeps`
+ * (e.g. to simulate the consumer unmounting). Those keys read back as
+ * `undefined` and `onDepsChanged` fires. No-op if no deps were set.
+ */
+export function clearStubDeps(instance: StateContainerInstance): void {
+  (instance as any)[REMOVE_DEPS_OWNER](TESTING_DEPS_OWNER);
 }
 
 export function withBlocState<T extends StateContainerConstructor>(
