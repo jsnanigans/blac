@@ -11,6 +11,7 @@ import {
   createCubitStub,
   flush,
   registerOverride,
+  setStubDeps,
   withTestRegistry,
 } from './testing';
 
@@ -139,6 +140,45 @@ describe('createCubitStub — deps support', () => {
     const stub = createCubitStub(CanvasBloc);
     expect(stub.changes.length).toBe(0);
     expect(stub.deps).toEqual({});
+  });
+});
+
+describe('setStubDeps', () => {
+  it('fires onDepsChanged with the new and previous deps', () => {
+    const el = { id: 1 };
+    const stub = createCubitStub(CanvasBloc);
+    setStubDeps(stub, { el });
+
+    expect(stub.changes).toEqual([[{ el }, {}]]);
+    expect(stub.state.ready).toBe(true);
+  });
+
+  it('replaces a slice pre-wired by createCubitStub', () => {
+    const [first, second] = [{ id: 1 }, { id: 2 }];
+    const stub = createCubitStub(CanvasBloc, { deps: { el: first } });
+    setStubDeps(stub, { el: second });
+
+    expect(stub.changes[1]).toEqual([{ el: second }, { el: first }]);
+  });
+
+  it('drops keys omitted from the new slice', () => {
+    class Pair extends Cubit<{ n: number }, void, { a?: number; b?: number }> {
+      constructor() {
+        super({ n: 0 });
+      }
+    }
+    const stub = createCubitStub(Pair, { deps: { a: 1, b: 2 } });
+    setStubDeps(stub, { a: 3 });
+
+    expect(stub.deps).toEqual({ a: 3, b: undefined });
+  });
+
+  it('does not fire onDepsChanged for identical deps', () => {
+    const el = { id: 1 };
+    const stub = createCubitStub(CanvasBloc, { deps: { el } });
+    setStubDeps(stub, { el });
+
+    expect(stub.changes.length).toBe(1);
   });
 });
 

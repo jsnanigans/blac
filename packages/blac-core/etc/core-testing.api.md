@@ -62,6 +62,12 @@ export function registerOverride<T extends StateContainerConstructor>(
 ): void;
 
 // @public
+export function setStubDeps<B extends StateContainerInstance>(
+  instance: B,
+  deps: Partial<B['deps']>,
+): void;
+
+// @public
 export function waitForState<B extends StateContainerInstance>(
   bloc: B,
   predicate: (state: B['state']) => boolean,

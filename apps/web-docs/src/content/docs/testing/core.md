@@ -13,6 +13,7 @@ import {
   registerOverride,
   overrideEnsure,
   createCubitStub,
+  setStubDeps,
   withBlocState,
   withBlocMethod,
   flush,
@@ -30,6 +31,7 @@ These tools overlap, so start from the question you are answering:
 | Use a **real** instance, just with starting state            | `withBlocState(Cubit, state)`         |
 | Replace **one method** on a real instance                    | `withBlocMethod(Cubit, name, impl)`   |
 | Build an instance with state, mocked methods, args, or deps  | `createCubitStub(Cubit, options)`     |
+| **Change a stub's deps** after it was created                | `setStubDeps(stub, deps)`             |
 | Force the registry to return **your** instance (e.g. a stub) | `registerOverride(Cubit, instance)`   |
 | Override the registry for a **single expression**            | `overrideEnsure(Cubit, instance, fn)` |
 
@@ -208,7 +210,7 @@ Creates a real instance with optional pre-set state and method overrides. Works 
 | `state`   | Seeds starting state. Merged via `patch()` for object state (provide only the fields you care about); replaced via `emit()` for non-object state. |
 | `methods` | Replaces specific methods on the instance. Everything else stays real.                                                                            |
 | `args`    | Passed to `init(args)`. Only allowed when the bloc declares a non-`void` `Args`; omitting it calls `init(undefined)`, as the registry would.      |
-| `deps`    | Pre-wires a [`deps`](/docs/guide/inputs) slice so `onDepsChanged` fires during the test.                                                               |
+| `deps`    | Pre-wires a [`deps`](/docs/guide/inputs) slice so `onDepsChanged` fires during the test.                                                          |
 
 The options apply in source order: `args` runs `init` first, then `state` overrides on top, then `methods` are swapped, then `deps` are wired (which may itself emit via `onDepsChanged`).
 
@@ -262,6 +264,27 @@ it('reacts to a wired dependency', () => {
 ```
 
 `args` and `deps` can be combined with `state` and `methods` in the same call.
+
+### `setStubDeps(instance, deps)`
+
+```ts
+function setStubDeps<B extends StateContainerInstance>(
+  instance: B,
+  deps: Partial<B['deps']>,
+): void;
+```
+
+Changes a stub's deps after it was created and fires `onDepsChanged`, for example to simulate a component re-rendering with new props. It writes the same slice as `createCubitStub({ deps })`, and **replaces** it: keys you leave out are dropped and read back as `undefined`, so pass every key you want to keep. Passing an identical slice is a no-op.
+
+```ts
+it('reacts when the element changes', () => {
+  const stub = createCubitStub(CanvasCubit, { deps: { el: first } });
+
+  setStubDeps(stub, { el: second });
+
+  expect(stub.deps.el).toBe(second);
+});
+```
 
 :::tip
 `createCubitStub` is the only place `deps` enter the testing API. The registry helpers (`withBlocState`, `withBlocMethod`, `registerOverride`, `overrideEnsure`) take an optional trailing `args` argument — it both keys the instance and seeds `init(args)` — but none of them accept `deps`. For a deps-wired instance, build it with `createCubitStub({ args, deps })` and inject it with `registerOverride`. See [Inputs](/docs/guide/inputs) for the `args`/`deps` model.

@@ -139,6 +139,20 @@ export function createCubitStub<T extends StateContainerConstructor>(
   return instance;
 }
 
+/**
+ * Changes the deps of a stub after creation, firing `onDepsChanged` (e.g. to
+ * simulate a component re-rendering with new props). Uses the same owner as
+ * `createCubitStub({ deps })`, so it replaces that slice: keys left out are
+ * dropped and read back as `undefined`. Pass every key to keep. An identical
+ * slice is a no-op.
+ */
+export function setStubDeps<B extends StateContainerInstance>(
+  instance: B,
+  deps: Partial<B['deps']>,
+): void {
+  (instance as any)[APPLY_DEPS](TESTING_DEPS_OWNER, deps);
+}
+
 export function withBlocState<T extends StateContainerConstructor>(
   BlocClass: T,
   state: ExtractState<T> extends Record<string, any>
