@@ -23,7 +23,7 @@ Both render into their own registry through a `RegistryProvider` and never chang
 :::
 
 :::note[Test globals]
-As elsewhere in this project, import `describe`/`it`/`expect`/`vi` from [`vite-plus/test`](/docs/testing/overview#why-registry-isolation-matters). The examples below also use `userEvent`, which comes from `@testing-library/user-event`.
+These examples use Vitest and `@testing-library/user-event`. Follow the [testing setup](/docs/testing/overview#installation) for jsdom and cleanup. For `toBeInTheDocument()`, install `@testing-library/jest-dom` and import `@testing-library/jest-dom/vitest` in your setup file.
 :::
 
 :::tip
@@ -59,7 +59,7 @@ Aside from `bloc`, the options are exactly the [`createCubitStub`](/docs/testing
 ### Basic usage
 
 ```tsx
-import { it, expect } from 'vite-plus/test';
+import { it, expect } from 'vitest';
 import { screen } from '@testing-library/react';
 import { renderWithBloc } from '@blac/react/testing';
 
@@ -99,7 +99,7 @@ Wrap **direct bloc mutations** (`bloc.increment()`) in `act()` so React processe
 Pass `methods` to replace specific methods on the stub. This is useful for intercepting side effects like API calls or navigation:
 
 ```tsx
-import { it, expect, vi } from 'vite-plus/test';
+import { it, expect, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
@@ -173,7 +173,7 @@ Renders a component with a fresh registry that you configure via a callback. Use
 ### Multi-bloc components
 
 ```tsx
-import { it, expect } from 'vite-plus/test';
+import { it, expect } from 'vitest';
 import { screen } from '@testing-library/react';
 import { renderWithRegistry } from '@blac/react/testing';
 import { createCubitStub, registerOverride } from '@blac/core/testing';
@@ -342,7 +342,7 @@ it('shows error message on failure', () => {
 ### Testing user interactions
 
 ```tsx
-import { it, expect } from 'vite-plus/test';
+import { it, expect } from 'vitest';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
@@ -366,7 +366,7 @@ it('adds a todo item', async () => {
 Components that use `onMount` to trigger data loading can have that method mocked:
 
 ```tsx
-import { it, expect, vi } from 'vite-plus/test';
+import { it, expect, vi } from 'vitest';
 
 it('calls fetchData on mount', () => {
   const mockFetch = vi.fn();

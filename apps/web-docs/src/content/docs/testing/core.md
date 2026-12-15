@@ -3,7 +3,7 @@ title: Core Testing API
 description: The full @blac/core/testing helper reference — registry isolation, state seeding, stubs, overrides, and async helpers.
 ---
 
-All core testing utilities are imported from `@blac/core/testing`. They work with any test runner and have no framework-specific dependencies — only the test globals (`describe`/`it`/`expect`/`vi`) come from your runner, which in this project is [`vite-plus`](/docs/testing/overview#why-registry-isolation-matters).
+Import core helpers from `@blac/core/testing`. The examples use Vitest. `blacTestSetup()` requires global `beforeEach` and `afterEach`. With globals disabled, wrap the test body in [`withTestScope`](/docs/testing/overview#quick-start).
 
 ```ts
 import {
@@ -49,7 +49,7 @@ Rule of thumb: prefer real instances (`withBlocState`, `withBlocMethod`) so you 
 Installs `beforeEach` / `afterEach` hooks that swap in a fresh registry for every test. Call it once at the top of a test file or inside a `describe` block.
 
 ```ts
-import { it, expect } from 'vite-plus/test';
+import { it, expect } from 'vitest';
 import { blacTestSetup } from '@blac/core/testing';
 import { ensure } from '@blac/core';
 
@@ -200,7 +200,7 @@ function withBlocMethod<T extends StateContainerConstructor>(
 Ensures an instance exists and replaces a single method. Other methods remain fully functional.
 
 ```ts
-import { it, expect, vi } from 'vite-plus/test';
+import { it, expect, vi } from 'vitest';
 
 blacTestSetup();
 
@@ -244,7 +244,7 @@ Creates a real instance with optional pre-set state and method overrides. Works 
 The options apply in source order: `args` runs `init` first, then `state` overrides on top, then `methods` are swapped, then `deps` are wired (which may itself emit via `onDepsChanged`).
 
 ```ts
-import { it, expect, vi } from 'vite-plus/test';
+import { it, expect, vi } from 'vitest';
 
 blacTestSetup();
 
@@ -433,7 +433,7 @@ it('finishes loading', async () => {
 The real power of these utilities comes from combining them. Here's a complete example testing a cubit that depends on two others:
 
 ```ts
-import { describe, it, expect, vi } from 'vite-plus/test';
+import { describe, it, expect, vi } from 'vitest';
 import {
   blacTestSetup,
   createCubitStub,

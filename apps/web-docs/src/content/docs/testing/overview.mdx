@@ -45,14 +45,14 @@ yarn add -D vitest
 
 </Tabs>
 
-For React component tests, you also need `@testing-library/react`:
+For React examples install Testing Library, its DOM peer, user interactions and a DOM environment. Set `environment: 'jsdom'` in Vitest or add `// @vitest-environment jsdom` to your component test file.
 
 <Tabs syncKey="pkg">
 
 <TabItem label="pnpm">
 
 ```bash
-pnpm add -D @testing-library/react
+pnpm add -D @testing-library/react @testing-library/dom @testing-library/user-event jsdom
 ```
 
 </TabItem>
@@ -60,7 +60,7 @@ pnpm add -D @testing-library/react
 <TabItem label="npm">
 
 ```bash
-npm install -D @testing-library/react
+npm install -D @testing-library/react @testing-library/dom @testing-library/user-event jsdom
 ```
 
 </TabItem>
@@ -68,7 +68,7 @@ npm install -D @testing-library/react
 <TabItem label="yarn">
 
 ```bash
-yarn add -D @testing-library/react
+yarn add -D @testing-library/react @testing-library/dom @testing-library/user-event jsdom
 ```
 
 </TabItem>
@@ -77,91 +77,75 @@ yarn add -D @testing-library/react
 
 ## Why registry isolation matters
 
-BlaC stores every bloc instance in a single global [registry](/docs/core/instance-management). That is what lets any component call `useBloc(CounterCubit)` and reach the _same_ instance without prop drilling. In tests, that same shared-by-default behavior works against you: a bloc created or mutated in one test is still in the registry when the next test runs, so tests leak state into each other and fail depending on execution order.
-
-The mental model for testing BlaC is therefore simple: **give every test its own registry.** Once each test starts from an empty registry, the shared-instance model becomes a feature again — you seed exactly the instances a test needs and nothing carries over.
-
-Every testing utility in this guide is built around that idea. The most common approach is `blacTestSetup()`, which swaps in a fresh registry before each test and restores the original after:
-
-```ts
-import { describe, it, expect } from 'vite-plus/test';
-import { blacTestSetup } from '@blac/core/testing';
-import { ensure } from '@blac/core';
-
-blacTestSetup();
-
-describe('CounterCubit', () => {
-  it('starts at zero', () => {
-    const counter = ensure(CounterCubit);
-    expect(counter.state.count).toBe(0);
-  });
-
-  it('does not see state from the previous test', () => {
-    // This test gets a completely fresh registry
-    const counter = ensure(CounterCubit);
-    expect(counter.state.count).toBe(0);
-  });
-});
-```
+Two tests calling `ensure(Counter)` can reach the same instance. Give each test its own registry so that changing a count in one test cannot affect another. Start with `withTestScope`. It restores the previous registry and destroys the temporary one even if the test throws.
 
 ## Quick start
 
 ### Testing a cubit in isolation
 
 ```ts
-import { it, expect } from 'vite-plus/test';
-import { blacTestSetup, withBlocState } from '@blac/core/testing';
-import { ensure } from '@blac/core';
-import { TodoCubit } from '../blocs/TodoCubit';
+import { expect, it } from 'vitest';
+import { Cubit, ensure } from '@blac/core';
+import { withTestScope } from '@blac/core/testing';
 
-blacTestSetup();
+class Counter extends Cubit<{ count: number }> {
+  constructor() {
+    super({ count: 0 });
+  }
+}
 
-it('adds an item', () => {
-  const todo = ensure(TodoCubit);
-  todo.addItem('Buy milk');
-  expect(todo.state.items).toHaveLength(1);
-});
-
-it('can start with seeded state', () => {
-  withBlocState(TodoCubit, { items: ['Existing item'] });
-  const todo = ensure(TodoCubit);
-  expect(todo.state.items).toHaveLength(1);
+it('shares a counter within one scope', () => {
+  withTestScope(() => {
+    ensure(Counter).patch({ count: 1 });
+    expect(ensure(Counter).state.count).toBe(1);
+  });
+  withTestScope(() => {
+    expect(ensure(Counter).state.count).toBe(0);
+  });
 });
 ```
+
+Return or await `withTestScope(async () => …)` for asynchronous tests. Scopes change the active registry, so avoid overlapping them in concurrent tests in one worker.
+
+### Per-test setup
+
+If most tests need a scope, enable Vitest globals with `vitest --globals` or `test: { globals: true }` in your Vitest config. Then call the helper once at the top of the file.
+
+```ts twoslash
+import { blacTestSetup } from '@blac/core/testing';
+
+blacTestSetup({ checkLeaks: true });
+```
+
+`blacTestSetup` calls global `beforeEach` and `afterEach`. Importing those names into your test file only makes them available in that file. Keep `withTestScope` if your runner has no global hooks.
 
 ### Testing a React component
 
+`renderWithBloc` owns a registry for the rendered tree. With globals off, register Testing Library cleanup yourself. The example uses a component that renders the count as text.
+
 ```tsx
-import { it, expect } from 'vite-plus/test';
-import { screen } from '@testing-library/react';
+// @vitest-environment jsdom
+import { afterEach, expect, it } from 'vitest';
+import { cleanup, screen } from '@testing-library/react';
 import { renderWithBloc } from '@blac/react/testing';
-import { Counter } from '../components/Counter';
-import { CounterCubit } from '../blocs/CounterCubit';
+import { flush } from '@blac/core/testing';
+import { CounterView, Counter } from './counter';
+
+afterEach(async () => {
+  cleanup();
+  await flush();
+});
 
 it('displays the current count', () => {
-  renderWithBloc(<Counter />, {
-    bloc: CounterCubit,
+  renderWithBloc(<CounterView />, {
+    bloc: Counter,
     state: { count: 42 },
   });
-  expect(screen.getByText('42')).toBeInTheDocument();
+  expect(screen.getByText('42').textContent).toBe('42');
 });
 ```
 
-:::caution[Import test globals from `vite-plus/test`]
-This project runs tests through `vite-plus`, so `describe`/`it`/`expect`/`vi` are imported from `vite-plus/test`, not from `vitest` directly:
-
-```ts
-import { describe, it, expect, vi } from 'vite-plus/test';
-```
-
-Tests still run if you import bare globals, but linting fails. If you use a different runner, substitute its import — the BlaC helpers themselves are runner-agnostic.
-:::
-
-:::danger[Common mistakes]
-
-- **Forgetting `blacTestSetup()`** (or another isolation helper). Without it, a bloc mutated in one test survives into the next and you get order-dependent, flaky failures — exactly the problem isolation exists to prevent. See [Core Testing API](/docs/testing/core) for the lower-level alternatives.
-- **Asserting on async state too early.** State changes are flushed on a microtask, so a value set inside an async action may not be visible on the very next line. `await flush()` (or React Testing Library's `findBy*` queries) before asserting. See [System Events](/docs/core/system-events) for the batching model.
-  :::
+Unmount releases the render helper’s registry in a microtask. Await `flush()` after unmounting if the assertion depends on disposal. See [React cleanup](/docs/testing/react#cleanup).
 
 ## See also
 
