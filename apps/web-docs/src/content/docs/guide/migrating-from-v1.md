@@ -16,6 +16,12 @@ pnpm exec blac-migrate --check --project tsconfig.json src
 
 The scanner reports locations. Only `--write` edits files. Review constructor inputs, keys, selectors, nested patches and ownership manually. Run the compiler and tests between batches. The CLI stays out of application bundles.
 
+### Verify nested resets after writing
+
+An aliased base class (`const Base = Parent` followed by `class Child extends Base`) or a computed call (`this[op]` where `op` is `'patch'`) can escape detection. A successful `--check` only means the scanner found no remaining issues it recognizes.
+
+Seed `filters` with `{ status: 'open' }`, run the reset and assert that `filters` is empty. A deep patch with an empty object can leave the old status in place. For a v1 replacement, use `this.patch({ filters: {} }, { merge: 'shallow' })`.
+
 ## Separate identity from live inputs
 
 Move `Cubit` imports to `@blac/core` and hooks to `@blac/react`. Replace simple `getBloc` lookups with `ensure`. Use a no-argument constructor, initialize from `args` once, and pass changing callbacks or DOM handles through `useBlocDeps`.
