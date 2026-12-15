@@ -116,7 +116,7 @@ You might reach for `useBloc(C, { args, instanceId })` or `useBloc(C, { args, au
 
 ### Args must be serializable
 
-Args participate in identity hashing. Refs, callbacks, DOM elements, and class instances cannot go in `args` — they belong in the `deps` lane (below). Passing non-serializable values produces an unstable hash (a new key every render) which will cause a new instance on every render.
+Pass plain data in `args`. The default structural key rejects functions, and development builds also reject non-plain objects such as class instances. Send refs, callbacks and DOM handles through `useBlocDeps`.
 
 <InputsDemo client:visible />
 
@@ -227,27 +227,40 @@ This is the canonical pattern for "wait for a ref, then initialize." Blocs that 
 
 ### The callback staleness gotcha
 
-An inline callback (`onComplete={() => doThing()}`) gets a new function identity every render. If you capture it once in `deps`, the bloc holds the first closure forever.
+A callback captures values from the render that created it. If an upload starts for account A and finishes after the user switches accounts, decide which callback should receive the result.
 
-Prefer these patterns, best first:
+- For the latest committed callback, read `this.deps.onComplete` after the await.
+- For the callback that started the upload, save it in a local variable before the await. Check whether the original owner is still interested before sending the result.
 
-1. **Callback inversion (recommended):** expose state; let the component call its own fresh callback in a `useEffect`.
+```ts twoslash
+import { Cubit } from '@blac/core';
+declare function sendFile(): Promise<string>;
+// ---cut---
+class Upload extends Cubit<
+  { busy: boolean },
+  void,
+  { onComplete?: (id: string) => void }
+> {
+  constructor() {
+    super({ busy: false });
+  }
 
-   ```tsx
-   const [{ uploadedId }] = useBloc(FileUploadCubit, { args: { endpoint } });
-   useEffect(() => {
-     if (uploadedId) onComplete(uploadedId); // always the current closure
-   }, [uploadedId, onComplete]);
-   ```
-
-2. **Stabilize with `useCallback`** before contributing it as a dep.
-
-3. **Push via a bloc method from an effect** — `useEffect(() => cubit.setOnComplete(cb), [cb])`.
+  async send() {
+    this.patch({ busy: true });
+    try {
+      const id = await sendFile();
+      this.deps.onComplete?.(id);
+    } finally {
+      this.patch({ busy: false });
+    }
+  }
+}
+```
 
 :::caution[Common mistakes]
 
-- **Non-serializable value in `args`** — a ref, callback, DOM node, or class instance makes the structural hash unstable, so you get a _new instance every render_. Put it in deps instead. (The structural-key hasher throws in dev if it sees a function in `args`.)
-- **Capturing an inline callback in deps** — `{ onComplete: () => doThing() }` freezes the first render's closure. Stabilize with `useCallback`, or invert the callback (option 1 above).
+- **Using changing data as identity.** A new timestamp in `args` creates a different key. Use a stable ID and send live values to an action.
+- **Creating a new callback each render.** `useBlocDeps` applies the latest slice on every commit. New function identities trigger changes. Read `this.deps.onComplete` when needed to avoid retaining an older closure, and use `useCallback` if identity matters.
 - **Two consumers writing the same deps key** — last write wins and the value flickers. Give each shared value exactly one owning component.
 - **Reaching for `deps:`, `instanceId:`, or `autoInstance:` as `useBloc` options** — none exist. Wire deps with `useBlocDeps`; mark per-mount classes `@blac({ isolated: true })` (or key them with a synthetic `args` value + `static key`).
   :::
@@ -294,6 +307,8 @@ When `useBloc` resolves which instance to connect to, it consults sources in thi
 | 3        | `'default'`                      | singleton fallback — no `args`, no `static key`, no provider                  |
 
 `args`-derived identity is the idiom for per-value instances. For per-mount instances, mark the class `@blac({ isolated: true })`. For any other identity that can't be derived from real data — anonymous, opaque, or externally managed — synthesize one by adding a value to `args` (e.g. `_id: useId()`) and keying on it with `static key`.
+
+With [`requiresArgs`](/docs/core/configuration#required-arguments), missing arguments throw before key resolution. Pass serializable data. The default key rejects functions and compares plain objects by content. Treat arguments as immutable because keys are cached by object identity.
 
 ### Decision matrix
 

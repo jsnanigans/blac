@@ -403,7 +403,9 @@ function cartTotal(): number {
 
 ## Conditional `args`
 
-When a bloc declares an `Args` type, `args` in `useBloc` is _optional_ — you may omit it and the hook will inherit args from a `<BlocProvider>` ancestor, or fall back to the default instance key. When the bloc's `Args` is the default `void`, passing `args` is _forbidden_. The type system enforces both directions through a conditional option type:
+**Missing required arguments.** TypeScript allows `useBloc(Editor)` because a `BlocProvider` may supply arguments. If `Editor` declares [`static requiresArgs = true`](/docs/core/configuration#required-arguments), provide `useBloc(Editor, { args: { id } })` or a matching provider. Without either, the hook throws at runtime.
+
+When a bloc declares an `Args` type, `args` remains optional at the call site. With the default `void` type, the conditional option forbids passing a value. The runtime check above is independent of this type.
 
 ```ts twoslash
 import type { ExtractArgs, StateContainerConstructor } from '@blac/core';

@@ -11,6 +11,8 @@ Scan the **Symptom** column for the thing you are seeing, expand the matching de
 
 ## Common problems
 
+**“Requires args in useBloc”.** Check whether the nearest `BlocProvider` wraps this component and targets the same class. Supply `args` there or directly on the hook. [Required arguments](/docs/core/configuration#required-arguments) are checked before the key is computed.
+
 ### Re-rendering
 
 | Symptom                                       | Likely cause                                                       | Fix                                                                                           |
@@ -91,10 +93,10 @@ The tracker wraps **plain objects and arrays** only. A `Map`, `Set`, `Date`, or 
 
 ### Stale values in callbacks
 
-| Symptom                              | Likely cause                                                   | Fix                                                                         |
-| ------------------------------------ | -------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| A callback fires with an old value   | Closure captured a render-time snapshot                        | Read off the bloc inside the callback, or invert the callback into the bloc |
-| `deps` callback sees stale variables | Inline arrow re-created each render but captured stale closure | Make the handle stable; put the _logic_ in the bloc                         |
+| Symptom                              | Likely cause                                              | Fix                                                                                    |
+| ------------------------------------ | --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| A callback fires with an old value   | Closure captured a render-time snapshot                   | Read off the bloc inside the callback, or invert the callback into the bloc            |
+| `deps` callback sees stale variables | An older callback was retained or a dependency is missing | Read the current `this.deps` value when handling the event and check hook dependencies |
 
 <details>
 <summary>"Stale value in a callback" — callback inversion</summary>
@@ -143,7 +145,7 @@ If you must pass a callback **into** a bloc, route it through the `deps` lane (a
 | Symptom                                                   | Likely cause                                                                             | Fix                                                                                                   |
 | --------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | Two instances when you expected one                       | `args` differ structurally between consumers (or a fresh object that hashes differently) | Ensure args are equal; narrow identity with `static key`                                              |
-| A **new** instance every render                           | A function or non-serializable value is in `args`                                        | Move it to `deps`; `args` must be JSON-serializable                                                   |
+| A **new** instance every render                           | Identity data changes between renders                                                    | Compare the effective arguments and the result of `static key`                                        |
 | Everyone shares one instance, but you wanted one per item | All consumers use the same key (default, or same `args`)                                 | Pass distinct `args` (e.g. a name field), or mark the class `@blac({ isolated: true })` for per-mount |
 | Per-item components leak into each other                  | Same `args` key reused across items                                                      | Give each item distinct `args` (e.g. the row id)                                                      |
 
@@ -166,29 +168,18 @@ Common causes of an unexpected split:
   }
   ```
 
-`args` is memoised internally on `JSON.stringify(args)`, so a fresh object literal each render is fine **as long as its contents are equal**. Owner page: [Passing inputs](/docs/guide/inputs#args-construction-data-that-keys-the-instance).
+Equal plain data produces the same structural key. BlaC caches that key by object identity, so avoid mutating an argument object after use. See [Passing inputs](/docs/guide/inputs#args-construction-data-that-keys-the-instance).
 
 </details>
 
 <details>
 <summary>"A new instance is created on every render"</summary>
 
-If `args` contains a **function** (or other non-serializable value), the structural-key hash throws in dev with:
-
-```text
-[blac] args must be serializable; put refs/callbacks in `deps`
-```
-
-In production the hash will differ each render and you get a brand-new instance constantly. The fix is always the same: **`args` is for serializable identity data only.** Refs, callbacks, and live handles go in the [`deps`](/docs/guide/inputs#deps-non-serializable-handles) lane.
+Check for changing timestamps, random IDs or other live values in the key. A fresh object with equal data resolves to the same structural key. Use a stable ID for the instance and pass live callbacks through [`useBlocDeps`](/docs/guide/inputs#deps-non-serializable-handles). A function in a structural key throws in development and production.
 
 ```tsx
-// ✗ callback in args — throws in dev, new instance in prod
-useBloc(ListCubit, { args: { onSelect: () => {} } });
-
-// ✓ identity data in args, handle in deps (deps never key identity)
-useBloc(ListCubit, {
-  args: { listId } /* , deps: { onSelect } via your deps wiring */,
-});
+const [, list] = useBloc(ListCubit, { args: { listId } });
+useBlocDeps(list, { onSelect });
 ```
 
 </details>
