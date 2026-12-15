@@ -1,4 +1,10 @@
-import { useState, type ComponentType, type ReactElement } from 'react';
+import {
+  useEffect,
+  useRef,
+  type ComponentType,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import type { RenderResult } from '@testing-library/react';
 import type {
   ExtractArgs,
@@ -89,8 +95,9 @@ function SeededRegistry({
   seeds: BlocSeeds<readonly StateContainerConstructor[]>;
   children: ReactElement;
 }): ReactElement {
-  const [registry] = useState(() => seedRegistry(seeds));
-  return <RegistryProvider registry={registry}>{children}</RegistryProvider>;
+  const registry = useRef<StateContainerRegistry | null>(null);
+  registry.current ??= seedRegistry(seeds);
+  return <OwnedRegistry registry={registry.current}>{children}</OwnedRegistry>;
 }
 
 /**
@@ -107,13 +114,39 @@ export function withBlocs<const T extends readonly StateContainerConstructor[]>(
   );
 }
 
+function OwnedRegistry({
+  registry,
+  children,
+}: {
+  registry: StateContainerRegistry;
+  children: ReactNode;
+}) {
+  const active = useRef<StateContainerRegistry | null>(null);
+  useEffect(() => {
+    active.current = registry;
+    return () => {
+      active.current = null;
+      // StrictMode remounts the same tree before the next microtask.
+      queueMicrotask(() => {
+        if (active.current !== registry) registry.destroy();
+      });
+    };
+  }, [registry]);
+  return <RegistryProvider registry={registry}>{children}</RegistryProvider>;
+}
+
 function renderInRegistry(
   ui: ReactElement,
   registry: StateContainerRegistry,
 ): RenderResult {
-  return render(ui, {
-    wrapper: ({ children }) => (
-      <RegistryProvider registry={registry}>{children}</RegistryProvider>
-    ),
-  });
+  try {
+    return render(ui, {
+      wrapper: ({ children }) => (
+        <OwnedRegistry registry={registry}>{children}</OwnedRegistry>
+      ),
+    });
+  } catch (error) {
+    registry.destroy();
+    throw error;
+  }
 }

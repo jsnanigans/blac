@@ -20,21 +20,16 @@ type ProvidedArgsMap = Map<StateContainerConstructor, unknown>;
 const ProvidedArgsContext = createContext<ProvidedArgsMap>(new Map());
 
 /**
- * Props for {@link BlocProvider}.
+ * Props for `BlocProvider`.
  * @public
  */
-export interface BlocProviderProps<T extends StateContainerConstructor> {
+export type BlocProviderProps<T extends StateContainerConstructor> = {
   /**
    * The bloc class whose args are being provided to descendants.
    */
   bloc: T;
-  /**
-   * Args that descendant `useBloc(bloc)` calls will resolve to when no
-   * own `args` are given.
-   */
-  args: ExtractArgs<T>;
   children: ReactNode;
-}
+} & (ExtractArgs<T> extends void ? { args?: never } : { args: ExtractArgs<T> });
 
 /**
  * Provides args to descendant `useBloc` calls for a specific bloc class via
@@ -89,6 +84,8 @@ export function BlocProvider<T extends StateContainerConstructor>({
   );
 }
 
+BlocProvider.displayName = 'BlocProvider';
+
 /** Plain objects and arrays compare by content, everything else by identity. */
 function sameArgs(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
@@ -108,7 +105,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Returns the args provided by the nearest {@link BlocProvider} for the given
+ * Returns the args provided by the nearest `BlocProvider` for the given
  * bloc class, or `undefined` when called outside a matching provider.
  *
  * Used by `useBloc` to inherit provider args when no own `args` are given.

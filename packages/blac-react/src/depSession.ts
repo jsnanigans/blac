@@ -4,7 +4,7 @@ import type {
   StateContainerRegistry,
 } from '@blac/core';
 import { resolveInstanceKey } from '@blac/core';
-import { DEP_BRAND, ON_DISPOSE } from '@blac/core/internal';
+import { assertArgs, DEP_BRAND, ON_DISPOSE } from '@blac/core/internal';
 import {
   ALL_PATHS,
   pathSetEquals,
@@ -396,7 +396,9 @@ export function makeDepWrapper(
         return handle.track(options);
       }
 
-      const args = options?.args ?? brand.defaultArgs;
+      const args =
+        options?.args === undefined ? brand.defaultArgs : options.args;
+      assertArgs(brand.Type, args, 'depend.track');
       const key = resolveInstanceKey(brand.Type, args);
       const dep = registry.acquire(brand.Type, key, {
         canCreate: true,

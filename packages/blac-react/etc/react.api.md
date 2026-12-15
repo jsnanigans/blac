@@ -4,12 +4,12 @@
 
 ```ts
 
-import type { ExtractArgs } from '@blac/core';
+import { ExtractArgs } from '@blac/core';
 import { ExtractState } from '@blac/core';
-import type { InstanceReadonlyState } from '@blac/core';
+import { InstanceReadonlyState } from '@blac/core';
 import { ReactElement } from 'react';
 import { ReactNode } from 'react';
-import type { StateContainer } from '@blac/core';
+import { StateContainer } from '@blac/core';
 import { StateContainerConstructor } from '@blac/core';
 import { StateContainerRegistry } from '@blac/core';
 import { untracked } from '@dirtytalk/structural';
@@ -17,13 +17,21 @@ import { untracked } from '@dirtytalk/structural';
 // @public
 export function BlocProvider<T extends StateContainerConstructor>(input: BlocProviderProps<T>): ReactElement;
 
-// @public
-export interface BlocProviderProps<T extends StateContainerConstructor> {
-    args: ExtractArgs<T>;
-    bloc: T;
-    // (undocumented)
-    children: ReactNode;
+// @public (undocumented)
+export namespace BlocProvider {
+    var // (undocumented)
+    displayName: string;
 }
+
+// @public
+export type BlocProviderProps<T extends StateContainerConstructor> = {
+    bloc: T;
+    children: ReactNode;
+} & (ExtractArgs<T> extends void ? {
+    args?: never;
+} : {
+    args: ExtractArgs<T>;
+});
 
 // @public
 export function RegistryProvider(input: RegistryProviderProps): ReactElement;
@@ -48,7 +56,7 @@ export function useBlocDeps<D extends object>(bloc: StateContainer<any, any, D>,
 //
 // @public
 export type UseBlocOptions<TBloc extends StateContainerConstructor> = ArgsOption<TBloc> & {
-    select?: (state: ExtractState<TBloc>, bloc: InstanceReadonlyState<TBloc>) => unknown[];
+    select?: (state: ExtractState<TBloc>, bloc: InstanceReadonlyState<TBloc>) => unknown[]; /** Callback invoked when this consumer mounts. */
     onMount?: (bloc: InstanceType<TBloc>) => void;
     onUnmount?: (bloc: InstanceType<TBloc>) => void;
 };

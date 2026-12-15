@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vite-plus/test';
 import { renderHook } from '@testing-library/react';
 import { Cubit, borrow } from '@blac/core';
+import { BlocProvider } from '../BlocProvider';
 import { useBloc } from '../useBloc';
 import { blacTestSetup, flush } from '@blac/core/testing';
 
@@ -30,6 +31,38 @@ class SimpleCounter extends Cubit<{ count: number }> {
 }
 
 describe('useBloc args option', () => {
+  it('gives a provider hint for missing args and accepts inherited or explicit args', () => {
+    class Required extends UserCard {
+      static requiresArgs = true;
+    }
+    expect(() => renderHook(() => useBloc(Required))).toThrow(
+      /Required requires args.*BlocProvider/,
+    );
+    const { result } = renderHook(
+      () => [
+        useBloc(Required)[0].id,
+        useBloc(Required, { args: { userId: 'own' } })[0].id,
+      ],
+      {
+        wrapper: ({ children }) => (
+          <BlocProvider bloc={Required} args={{ userId: 'provided' }}>
+            {children}
+          </BlocProvider>
+        ),
+      },
+    );
+    expect(result.current).toEqual(['provided', 'own']);
+  });
+
+  it('allows a provider without args for a void class', () => {
+    const { result } = renderHook(() => useBloc(SimpleCounter), {
+      wrapper: ({ children }) => (
+        <BlocProvider bloc={SimpleCounter}>{children}</BlocProvider>
+      ),
+    });
+    expect(result.current[0].count).toBe(0);
+  });
+
   it('seeds state from args on mount', () => {
     const { result } = renderHook(() =>
       useBloc(UserCard, { args: { userId: 'alice' } }),

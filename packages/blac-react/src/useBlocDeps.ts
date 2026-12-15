@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useId, useLayoutEffect } from 'react';
 import type { StateContainer } from '@blac/core';
 import { APPLY_DEPS, REMOVE_DEPS_OWNER } from '@blac/core/internal';
 
@@ -24,16 +24,14 @@ export function useBlocDeps<D extends object>(
   slice: Partial<D>,
 ): void {
   const ownerId = useId();
-  const latest = useRef(slice);
-  latest.current = slice;
 
   // `APPLY_DEPS` shallow-compares and no-ops on an unchanged slice, so applying
   // on every commit is cheaper than asking callers to maintain a dep array.
-  useEffect(() => {
-    bloc[APPLY_DEPS](ownerId, latest.current);
+  useLayoutEffect(() => {
+    bloc[APPLY_DEPS](ownerId, slice);
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       bloc[REMOVE_DEPS_OWNER](ownerId);
     };

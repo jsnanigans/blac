@@ -18,7 +18,7 @@ import {
   type Consumer as PathConsumer,
   type PathSet,
 } from '@dirtytalk/structural';
-import { ON_DISPOSE } from '@blac/core/internal';
+import { assertArgs, ON_DISPOSE } from '@blac/core/internal';
 import { useProvidedArgs } from './BlocProvider';
 import { useRegistry } from './RegistryProvider';
 import { buildTrackedProxy } from './buildTrackedProxy';
@@ -53,7 +53,7 @@ let nextConsumerId = 0;
  *   of the tick in which the component unmounts, so a consumer mounting in
  *   the same commit takes over the instance instead of getting a new one.
  *   The instance key is derived from `options.args` (own args), then the
- *   surrounding {@link BlocProvider} context args for this bloc, then the
+ *   surrounding `BlocProvider` context args for this bloc, then the
  *   default key (no args).
  * - If the bloc is disposed from outside while mounted (`clear`,
  *   `clearWhere`, ...), the component re-renders against a new instance.
@@ -103,13 +103,16 @@ export function useBloc<
   const ownArgs = (options as { args?: ExtractArgs<T> } | undefined)?.args;
   const providerArgs = useProvidedArgs(BlocClass);
   const effectiveArgs = ownArgs !== undefined ? ownArgs : providerArgs;
+  assertArgs(BlocClass, effectiveArgs, 'useBloc');
   const sharedKey = resolveInstanceKey(
     BlocClass,
     effectiveArgs as ExtractArgs<T>,
   );
-  const instanceKey = isIsolatedClass(BlocClass)
-    ? `${sharedKey}#${consumer.id}`
-    : sharedKey;
+  const instanceKey =
+    isIsolatedClass(BlocClass) &&
+    !registry.getInstancesMap(BlocClass).get(sharedKey)?.override
+      ? `${sharedKey}#${consumer.id}`
+      : sharedKey;
 
   useSyncExternalStore(
     consumer.subscribe,

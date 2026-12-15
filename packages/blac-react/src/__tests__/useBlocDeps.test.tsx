@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vite-plus/test';
+import { useLayoutEffect } from 'react';
 import { render, act } from '@testing-library/react';
 import { Cubit } from '@blac/core';
 import { blacTestSetup } from '@blac/core/testing';
@@ -18,6 +19,21 @@ class TickCubit extends Cubit<{ seen: number[] }, void, { n: number }> {
 blacTestSetup();
 
 describe('useBlocDeps', () => {
+  it('makes committed values available to following layout effects', () => {
+    const seen: (number | undefined)[] = [];
+    function View({ n }: { n: number }) {
+      const [, bloc] = useBloc(TickCubit);
+      useBlocDeps(bloc, { n });
+      useLayoutEffect(() => {
+        seen.push(bloc.deps.n);
+      }, [bloc, n]);
+      return null;
+    }
+    const view = render(<View n={1} />);
+    view.rerender(<View n={2} />);
+    expect(seen).toEqual([1, 2]);
+  });
+
   it('applies on change and skips unchanged renders', () => {
     let bloc!: TickCubit;
     function View({ n }: { n: number }) {

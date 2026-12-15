@@ -6,11 +6,11 @@
 
 import { ComponentType } from 'react';
 import { CubitStubOptions } from '@blac/core/testing';
-import type { ExtractArgs } from '@blac/core';
+import { ExtractArgs } from '@blac/core';
 import { ReactElement } from 'react';
-import type { RenderResult } from '@testing-library/react';
-import type { StateContainerConstructor } from '@blac/core';
-import type { StateContainerRegistry } from '@blac/core';
+import { RenderResult } from '@testing-library/react';
+import { StateContainerConstructor } from '@blac/core';
+import { StateContainerRegistry } from '@blac/core';
 
 // Warning: (ae-forgotten-export) The symbol "RenderWithBlocOptions" needs to be exported by the entry point testing.d.ts
 //

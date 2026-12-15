@@ -8,8 +8,8 @@ import { screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { Cubit, getRegistry } from '@blac/core';
 import { useBloc } from '../useBloc';
-import { blacTestSetup } from '@blac/core/testing';
-import { renderWithBloc } from '../testing';
+import { blacTestSetup, flush } from '@blac/core/testing';
+import { renderWithBloc, renderWithRegistry } from '../testing';
 
 blacTestSetup();
 
@@ -63,6 +63,53 @@ it('renderWithBloc leaves the global registry untouched', () => {
   renderWithBloc(<EditorDisplay />, { bloc: EditorBloc });
 
   expect(getRegistry()).toBe(before);
+});
+
+it('destroys a render registry if setup or rendering fails', () => {
+  const instances: EditorBloc[] = [];
+  expect(() =>
+    renderWithRegistry(<div />, (registry) => {
+      instances.push(registry.ensure(EditorBloc));
+      throw new Error('setup failed');
+    }),
+  ).toThrow('setup failed');
+  function Broken(): never {
+    throw new Error('render failed');
+  }
+  expect(() =>
+    renderWithRegistry(<Broken />, (registry) => {
+      instances.push(registry.ensure(EditorBloc));
+    }),
+  ).toThrow('render failed');
+  expect(instances.map((instance) => instance.$blac.disposed)).toEqual([
+    true,
+    true,
+  ]);
+});
+
+it('uses an explicit override for isolated consumers under StrictMode', async () => {
+  class Isolated extends BookBloc {
+    static isolated = true;
+  }
+  function Title() {
+    const [{ title }] = useBloc(Isolated, { args: { title: 'original' } });
+    return <span>{title}</span>;
+  }
+  const { unmount, bloc } = renderWithBloc(
+    <React.StrictMode>
+      <Title />
+      <Title />
+    </React.StrictMode>,
+    {
+      bloc: Isolated,
+      args: { title: 'original' },
+      state: { title: 'seeded' },
+    },
+  );
+  expect(screen.getAllByText('seeded')).toHaveLength(2);
+  unmount();
+  await flush();
+  expect(bloc.$blac.disposed).toBe(true);
 });
 
 describe('renderWithBloc — args support', () => {
