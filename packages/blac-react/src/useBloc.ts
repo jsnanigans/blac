@@ -41,7 +41,9 @@ let nextConsumerId = 0;
  * Two tracking modes:
  * - **Auto-tracking** (default): the returned state value is a proxy that
  *   records read paths during render. The component re-renders when any
- *   recorded path changes.
+ *   recorded path changes. Calling a bloc method during render watches
+ *   the whole bloc because methods operate on raw state. Passing a method
+ *   as an event handler does not subscribe to state.
  * - **Manual select**: pass `options.select` to opt out of auto-tracking.
  *   The hook re-renders only when the returned array's elements change
  *   (per-index `Object.is`).
@@ -218,7 +220,12 @@ class PrimaryBinding {
     private readonly consumer: Consumer,
     private readonly registry: StateContainerRegistry,
   ) {
-    this.trackedBloc = buildTrackedProxy(container, this, this.onDepHandle);
+    this.trackedBloc = buildTrackedProxy(
+      container,
+      this,
+      this.onDepHandle,
+      () => this.activeSession?.watchAll(container),
+    );
   }
 
   getDepProxy(dep: StateContainer): DepProxyEntry {
@@ -228,7 +235,9 @@ class PrimaryBinding {
       const trackedRef = { current: null };
       entry = {
         trackedRef,
-        proxy: buildTrackedProxy(dep, trackedRef, this.onDepHandle),
+        proxy: buildTrackedProxy(dep, trackedRef, this.onDepHandle, () =>
+          this.activeSession?.watchAll(dep),
+        ),
       };
       proxies.set(dep, entry);
     }

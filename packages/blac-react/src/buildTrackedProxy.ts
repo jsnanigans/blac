@@ -56,6 +56,7 @@ class BlocHandler implements ProxyHandler<object> {
     private readonly tracksState: boolean,
     private readonly trackedStateRef: { current: unknown },
     private readonly onDepHandle: ((handle: object) => unknown) | undefined,
+    private readonly onMethodCall?: () => void,
   ) {}
 
   get(target: object, key: string | symbol): unknown {
@@ -87,7 +88,14 @@ class BlocHandler implements ProxyHandler<object> {
       this.boundMethods ??= new Map();
       let cached = this.boundMethods.get(key);
       if (cached === undefined || cached.fn !== fn) {
-        cached = { fn, bound: fn.bind(target) };
+        const onCall = this.onMethodCall;
+        const bound: Method = onCall
+          ? (...args) => {
+              onCall();
+              return fn.apply(target, args);
+            }
+          : fn.bind(target);
+        cached = { fn, bound };
         this.boundMethods.set(key, cached);
       }
       return this.wrapDepHandle(cached.bound);
@@ -132,6 +140,7 @@ export function buildTrackedProxy<T extends object>(
   instance: T,
   trackedStateRef: { current: unknown },
   onDepHandle?: (handle: object) => unknown,
+  onMethodCall?: () => void,
 ): T {
   // Both string- and symbol-keyed prototype getters (excluding
   // Object.prototype). Arrow-function class properties are own values, not
@@ -141,6 +150,7 @@ export function buildTrackedProxy<T extends object>(
     supportsTrackedState(instance),
     trackedStateRef,
     onDepHandle,
+    onMethodCall,
   );
   return new Proxy(instance, handler as ProxyHandler<T>);
 }

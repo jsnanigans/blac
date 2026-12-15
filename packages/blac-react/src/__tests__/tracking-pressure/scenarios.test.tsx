@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vite-plus/test';
 import { memo, useMemo } from 'react';
 import { render, act } from '@testing-library/react';
-import { Cubit } from '@blac/core';
+import { Cubit, borrow } from '@blac/core';
 import { blacTestSetup } from '@blac/core/testing';
 import { useBloc } from '../../useBloc';
 
@@ -256,10 +256,8 @@ describe('proxy reuse across renders', () => {
   });
 });
 
-describe('known gaps', () => {
-  // A bloc method reads raw `this.state`; only getters run against the
-  // render's tracking proxy.
-  it.fails('a bloc method called during render', async () => {
+describe('render tracking', () => {
+  it('a bloc method called during render', async () => {
     class Counter extends Store<{ n: number }> {
       constructor() {
         super({ n: 1 });
@@ -271,6 +269,45 @@ describe('known gaps', () => {
     const r = mount(Counter, (_, c) => c.double());
     await change(() => r.bloc.set({ n: 2 }));
     expect(r.out).toBe(4);
+  });
+
+  it('tracks a method on a dependency with private fields', async () => {
+    class Item extends Store<{ n: number }> {
+      #factor = 2;
+      constructor() {
+        super({ n: 1 });
+      }
+      double() {
+        return this.state.n * this.#factor;
+      }
+    }
+    class Parent extends Store<{ label: string }> {
+      item = this.depend(Item);
+      constructor() {
+        super({ label: 'a' });
+      }
+    }
+    const r = mount(Parent, (_, parent) => parent.item.track()[1].double());
+    await change(() => borrow(Item).set({ n: 3 }));
+    expect(r.out).toBe(6);
+  });
+
+  it('passing a method as a handler keeps path tracking narrow', async () => {
+    class Counter extends Store<{ n: number; label: string }> {
+      constructor() {
+        super({ n: 1, label: 'a' });
+      }
+      increment = () => this.merge({ n: this.state.n + 1 });
+    }
+    let increment!: () => void;
+    const r = mount(Counter, (s, c) => {
+      increment = c.increment;
+      return s.label;
+    });
+    const renders = r.renders;
+    await change(increment);
+    expect(r.bloc.state.n).toBe(2);
+    expect(r.renders).toBe(renders);
   });
 
   // Structural 0.2.0 loses the child's reads after a memo bailout.

@@ -155,6 +155,19 @@ export class RenderDepCapture {
     return [result.value, depProxy.proxy];
   }
 
+  watchAll(dep: StateContainer): void {
+    if (dep === this.primary) {
+      this.primaryPaths = ALL_PATHS;
+      this.primaryParts = null;
+      return;
+    }
+    const entry = this.find(dep);
+    if (entry) {
+      entry.paths = ALL_PATHS;
+      entry.parts = null;
+    }
+  }
+
   find(dep: StateContainer): DepEntry | undefined {
     return this.first?.dep === dep ? this.first : this.entries?.get(dep);
   }
