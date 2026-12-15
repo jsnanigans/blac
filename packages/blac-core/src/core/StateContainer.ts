@@ -263,7 +263,8 @@ export abstract class StateContainer<
       const { signal } = this._activation;
       this.onActivate(signal);
       if (this._activationHandlers) {
-        for (const handler of [...this._activationHandlers]) {
+        const handlers = [...this._activationHandlers];
+        for (const handler of handlers) {
           try {
             handler(signal);
           } catch (error) {
