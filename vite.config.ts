@@ -314,6 +314,6 @@ export default defineConfig({
     singleQuote: true,
     printWidth: 80,
     sortPackageJson: false,
-    ignorePatterns: ['/dist', '/coverage'],
+    ignorePatterns: ['/dist', '/coverage', 'packages/*/etc/*.api.md'],
   },
 });
