@@ -31,7 +31,10 @@ const ERROR_PATTERNS = [
   /Errors were thrown in the sample/i,
 ];
 
-const child = spawn('astro build && pagefind --site dist', { shell: true });
+const child = spawn(
+  'astro build && node scripts/check-doc-links.mjs && pagefind --site dist',
+  { shell: true },
+);
 
 let buf = '';
 const tap = (chunk) => {

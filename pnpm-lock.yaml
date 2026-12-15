@@ -289,6 +289,9 @@ importers:
       pagefind:
         specifier: ^1.5.2
         version: 1.5.2
+      parse5:
+        specifier: 8.0.1
+        version: 8.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8

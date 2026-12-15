@@ -30,6 +30,7 @@
     "expressive-code-twoslash": "^0.6.1",
     "insomni": "link:../../../insomni/packages/insomni",
     "pagefind": "^1.5.2",
+    "parse5": "8.0.1",
     "react": "catalog:",
     "react-dom": "catalog:",
     "remark-directive": "^3.0.1",
