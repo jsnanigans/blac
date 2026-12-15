@@ -26,7 +26,9 @@ const create = (registry: StateContainerRegistry, Type: typeof Speculative) =>
   });
 
 describe('zero-ref sweep', () => {
-  beforeEach(() => vi.useFakeTimers());
+  beforeEach(() =>
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }),
+  );
   afterEach(() => vi.useRealTimers());
 
   it('disposes a create that never took a ref', () => {

@@ -59,7 +59,6 @@ class RegistryEntry implements InstanceEntry {
   declare argsMismatchWarned?: boolean;
   declare dependents?: InstanceEntry['dependents'];
   declare sweepTimer?: InstanceEntry['sweepTimer'];
-  declare sweepDeadline?: number;
   #owners: string | Map<string, number> | undefined;
 
   constructor(
@@ -192,7 +191,7 @@ export class StateContainerRegistry {
 
   // IDs can collide across same-named classes. Preserve displaced entries
   // by identity so either instance can still be disposed first.
-  private _displaced?: WeakMap<Container, RegistryEntry>;
+  private _displaced?: Map<string, RegistryEntry[]>;
   private readonly _entryById = new Map<string, RegistryEntry>();
 
   private readonly listeners = new Map<
@@ -281,13 +280,18 @@ export class StateContainerRegistry {
   private _pruneEntry(container: StateContainer<any, any, any>): void {
     const id = container.$blac.id;
     let entry = this._entryById.get(id);
+    const displaced = this._displaced?.get(id);
     if (entry?.instance === container) {
-      this._entryById.delete(id);
+      const previous = displaced?.pop();
+      if (previous) this._entryById.set(id, previous);
+      else this._entryById.delete(id);
     } else {
-      entry = this._displaced?.get(container);
-      if (entry === undefined) return;
-      this._displaced?.delete(container);
+      if (!displaced) return;
+      const index = displaced.findIndex((item) => item.instance === container);
+      if (index < 0) return;
+      [entry] = displaced.splice(index, 1);
     }
+    if (displaced?.length === 0) this._displaced?.delete(id);
     if (entry.sweepTimer !== undefined) {
       clearTimeout(entry.sweepTimer);
       entry.sweepTimer = undefined;
@@ -302,7 +306,6 @@ export class StateContainerRegistry {
   private _disposeEntry(entry: RegistryEntry): void {
     if (!entry.instance.$blac.disposed) {
       entry.instance.dispose();
-      if (entry.instance.$blac.registry === this) return;
     }
     this._pruneEntry(entry.instance);
   }
@@ -311,7 +314,10 @@ export class StateContainerRegistry {
     const id = entry.instance.$blac.id;
     const previous = this._entryById.get(id);
     if (previous && previous.instance !== entry.instance) {
-      (this._displaced ??= new WeakMap()).set(previous.instance, previous);
+      const displaced = (this._displaced ??= new Map());
+      const entries = displaced.get(id);
+      if (entries) entries.push(previous);
+      else displaced.set(id, [previous]);
     }
     this._entryById.set(id, entry);
   }
@@ -367,12 +373,8 @@ export class StateContainerRegistry {
   ): void {
     const instances = this.ensureInstancesMap(Type);
     const existingEntry = instances.get(instanceKey);
-    if (
-      existingEntry &&
-      existingEntry.instance !== instance &&
-      !existingEntry.instance.$blac.disposed
-    ) {
-      existingEntry.instance.dispose();
+    if (existingEntry && existingEntry.instance !== instance) {
+      this._disposeEntry(existingEntry);
     }
     const entry = new RegistryEntry(instance, instanceKey, refs);
     instances.set(instanceKey, entry);
@@ -487,7 +489,7 @@ export class StateContainerRegistry {
         this._recordDependentEdge(options.dependent, Type, resolvedKey);
       }
 
-      if (countRef || options.dependent) this._syncActivation(entry);
+      this._syncActivation(entry);
 
       if (entry.sweepTimer !== undefined) {
         if (options.sweepIfUnowned) {
@@ -563,33 +565,16 @@ export class StateContainerRegistry {
     entry: RegistryEntry,
   ): void {
     const delay = getBlacConfig().unownedSweepDelayMs;
-    const deadline = performance.now() + delay;
-    const previous = entry.sweepDeadline;
-    entry.sweepDeadline = deadline;
-    // Many consumers can render the same key before any of them commits.
-    if (entry.sweepTimer !== undefined) {
-      if (previous !== undefined && deadline >= previous) return;
-      clearTimeout(entry.sweepTimer);
-    }
-
-    const sweep = () => {
-      const remaining = (entry.sweepDeadline ?? deadline) - performance.now();
-      if (remaining > 0) {
-        schedule(Math.ceil(remaining));
-        return;
-      }
+    if (entry.sweepTimer !== undefined) clearTimeout(entry.sweepTimer);
+    entry.sweepTimer = setTimeout(() => {
       entry.sweepTimer = undefined;
       const instances = this.instancesByConstructor.get(Type);
       if (instances?.get(entry.key) !== entry) return;
       if (entry.instance.$blac.disposed) return;
       if (!this._isUnowned(Type, entry)) return;
       this._disposeEntry(entry);
-    };
-    const schedule = (ms: number) => {
-      entry.sweepTimer = setTimeout(sweep, ms);
-      (entry.sweepTimer as { unref?: () => void }).unref?.();
-    };
-    schedule(delay);
+    }, delay);
+    (entry.sweepTimer as { unref?: () => void }).unref?.();
   }
 
   /**

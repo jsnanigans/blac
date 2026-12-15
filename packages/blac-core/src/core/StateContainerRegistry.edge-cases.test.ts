@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vite-plus/test';
-import { blacTestSetup } from '@blac/core/testing';
+import { blacTestSetup, registerOverride } from '@blac/core/testing';
 import { Cubit } from './Cubit';
 import {
   acquire,
@@ -25,6 +25,44 @@ class Keyed extends Cubit<{ n: number }, { id: string; extra?: unknown }> {
 
 describe('registry edge cases', () => {
   blacTestSetup();
+
+  it('activates an owned override on first ensure only', () => {
+    const activated = vi.fn();
+    class Override extends Dep {
+      protected override onActivate() {
+        activated();
+      }
+    }
+    const bloc = new Override();
+    registerOverride(Override, bloc);
+    expect(activated).toHaveBeenCalledTimes(0);
+    ensure(Override);
+    ensure(Override);
+    expect(activated).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores plugin refs when a same-name instance goes away', () => {
+    const A = class Same extends Dep {};
+    const B = class Same extends Dep {};
+    const C = class Same extends Dep {};
+    const first = acquire(A, { refId: 'a' });
+    const second = acquire(B, { refId: 'b' });
+    const third = acquire(C, { refId: 'c' });
+    expect(second.$blac.id).toBe(first.$blac.id);
+    second.dispose();
+    expect(getRegistry().getRefIdsById(first.$blac.id)).toEqual(['c']);
+    third.dispose();
+    expect(getRegistry().getRefIdsById(first.$blac.id)).toEqual(['a']);
+  });
+
+  it('prunes on release even without a disposed event', () => {
+    class Silent extends Dep {
+      override dispose() {}
+    }
+    acquire(Silent, { refId: 'a' });
+    release(Silent, { refId: 'a' });
+    expect(hasInstance(Silent)).toBe(false);
+  });
 
   it('releases the depend() edges of an owner whose init() throws', () => {
     class Throws extends Cubit<{ n: number }> {
