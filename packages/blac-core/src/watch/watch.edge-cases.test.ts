@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vite-plus/test';
-import { blacTestSetup, flush } from '@blac/core/testing';
+import { blacTestSetup, flush, startTestScope } from '@blac/core/testing';
 import { watch, instance } from './watch';
 import { Cubit } from '../core/Cubit';
 import {
@@ -60,6 +60,19 @@ describe('watch edge cases', () => {
     counter.emit({ count: 99 });
     name.emit({ name: 'Alice' });
     expect(callCount).toBe(1);
+  });
+
+  it('never re-acquires when a scope is destroyed during a pending rebind', async () => {
+    const scope = startTestScope();
+    const seen: CounterCubit[] = [];
+    watch(CounterCubit, (bloc) => {
+      seen.push(bloc);
+    });
+    clearAll();
+    scope.dispose();
+    await flush();
+    expect(seen).toHaveLength(1);
+    expect(scope.registry.getStats().totalInstances).toBe(0);
   });
 
   it('dispose returned from watch() is idempotent', () => {

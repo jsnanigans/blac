@@ -56,3 +56,6 @@ export const SET_ACTIVE = Symbol('blac.setActive');
  * Called by the testing helpers — not public API.
  */
 export const INSERT_INSTANCE = Symbol('blac.insertInstance');
+
+/** @internal Transfer a kept singleton into or out of a temporary test registry. */
+export const SET_REGISTRY = Symbol('blac.setRegistry');

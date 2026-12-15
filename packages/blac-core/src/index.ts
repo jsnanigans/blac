@@ -8,6 +8,7 @@ export {
 } from './config';
 
 export { StateContainer } from './core/StateContainer';
+export { defineSignal, type Signal } from './signal';
 export { onActivated } from './core/onActivated';
 export type {
   HydrationStatus,
@@ -90,6 +91,7 @@ export {
 export type {
   StateContainerConstructor,
   DeepReadonly,
+  ReadonlyAtoms,
   ExtractState,
   ExtractStateMutable,
   ExtractArgs,

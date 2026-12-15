@@ -74,6 +74,7 @@ export class BlacMeta<S extends object = any> {
     // (undocumented)
     get name(): string;
     get registry(): StateContainerRegistry;
+    get signal(): AbortSignal;
 }
 
 // @public
@@ -84,6 +85,7 @@ export interface BlacOptions {
     keepAlive?: boolean;
     key?: (args: any) => string;
     name?: string;
+    requiresArgs?: boolean;
 }
 
 // @public
@@ -181,9 +183,10 @@ export abstract class Cubit<S extends object = any, Args = void, Deps extends ob
 }
 
 // @public
-export type DeepReadonly<T> = T extends (...args: any[]) => any ? T : T extends ReadonlyArray<infer U> ? ReadonlyArray<DeepReadonly<U>> : T extends ReadonlyMap<infer K, infer V> ? ReadonlyMap<DeepReadonly<K>, DeepReadonly<V>> : T extends ReadonlySet<infer U> ? ReadonlySet<DeepReadonly<U>> : T extends Date | RegExp ? T : T extends object ? {
-    readonly [K in keyof T]: DeepReadonly<T[K]>;
-} : T;
+export type DeepReadonly<T> = T extends ((...args: any[]) => any) | (abstract new (...args: any[]) => any) ? T : T extends readonly unknown[] ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T extends ReadonlyMap<infer K, infer V> ? ReadonlyMap<DeepReadonly<K>, DeepReadonly<V>> : T extends ReadonlySet<infer U> ? ReadonlySet<DeepReadonly<U>> : T extends ReadonlyAtoms[keyof ReadonlyAtoms] ? T : T extends object ? { [K in keyof T]: T[K] } extends T ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T : T;
+
+// @public
+export function defineSignal<T = void>(name?: string): Signal<T>;
 
 // @public
 export interface DepHandle<T extends StateContainerConstructor> {
@@ -209,10 +212,10 @@ export function ensure<T extends StateContainerConstructor>(BlocClass: T, opts?:
 export type EqualityFn = <S>(prev: S, next: S) => boolean;
 
 // @public
-export type ExtractArgs<T> = T extends new () => StateContainer<any, infer A, any> ? A : void;
+export type ExtractArgs<T> = T extends (new () => StateContainer<any, infer A, any>) ? A : void;
 
 // @public
-export type ExtractDeps<T> = T extends new () => StateContainer<any, any, infer D> ? D : Record<string, never>;
+export type ExtractDeps<T> = T extends (new () => StateContainer<any, any, infer D>) ? D : Record<string, never>;
 
 // @public
 export type ExtractState<T> = T extends StateContainerConstructor<infer S> ? DeepReadonly<S> : never;
@@ -282,6 +285,7 @@ export interface InstanceEntry<T = any> {
     instance: T;
     // (undocumented)
     key: string;
+    override?: boolean;
     refs: Map<string, number>;
     // (undocumented)
     sweepTimer?: ReturnType<typeof setTimeout>;
@@ -351,19 +355,11 @@ export interface LifecycleEvents {
     // (undocumented)
     deactivated: [container: Container];
     // (undocumented)
-    depsChanged: [
-    container: Container,
-    previousDeps: Readonly<Record<string, unknown>>,
-    currentDeps: Readonly<Record<string, unknown>>
-    ];
+    depsChanged: [container: Container, previousDeps: Readonly<Record<string, unknown>>, currentDeps: Readonly<Record<string, unknown>>];
     // (undocumented)
     disposed: [container: Container];
     // (undocumented)
-    hydrationChanged: [
-    container: Container,
-    status: HydrationStatus,
-    previousStatus: HydrationStatus
-    ];
+    hydrationChanged: [container: Container, status: HydrationStatus, previousStatus: HydrationStatus];
     // (undocumented)
     refAcquired: [container: Container, refId: string];
     // (undocumented)
@@ -425,6 +421,12 @@ export interface PluginContext {
 }
 
 // @public
+export interface ReadonlyAtoms {
+    // (undocumented)
+    builtins: Date | RegExp | Promise<unknown>;
+}
+
+// @public
 export function release<T extends StateContainerConstructor>(BlocClass: T, opts?: {
     args?: ExtractArgs<T>;
     refId?: string;
@@ -445,6 +447,18 @@ export function setRegistry(registry: StateContainerRegistry): void;
 // @public
 export const shallowEqualState: EqualityFn;
 
+// @public (undocumented)
+export interface Signal<T> {
+    // (undocumented)
+    emit(detail: T, registry?: StateContainerRegistry): void;
+    on(owner: StateContainer<any, any, any>, handler: (detail: T) => void): () => void;
+    // (undocumented)
+    subscribe(handler: (detail: T) => void, options?: {
+        registry?: StateContainerRegistry;
+        signal?: AbortSignal;
+    }): () => void;
+}
+
 // @public
 export abstract class StateContainer<S extends object = any, Args = void, Deps extends object = Record<string, never>> extends StructuralContainer<S> {
     readonly $blac: BlacMeta<S>;
@@ -463,6 +477,8 @@ export abstract class StateContainer<S extends object = any, Args = void, Deps e
         kind: 'activated';
         signal: AbortSignal;
     } | 'deactivated' | 'none';
+    // @internal (undocumented)
+    [SET_REGISTRY](registry: StateContainerRegistry): void;
     // @internal
     [WITH_TRACKED_STATE]<R>(tracked: S, fn: () => R, onDepHandle?: (handle: object) => unknown): R;
     // @internal
@@ -523,7 +539,7 @@ export type StateContainerInstance<S extends object = any> = WithState<StateCont
 // @public
 export class StateContainerRegistry {
     // @internal
-    [INSERT_INSTANCE]<T extends StateContainerConstructor>(Type: T, instanceKey: string, instance: InstanceType<T>, refs?: Map<string, number>): void;
+    [INSERT_INSTANCE]<T extends StateContainerConstructor>(Type: T, instanceKey: string, instance: InstanceType<T>, refs?: Map<string, number>, borrow?: boolean): void;
     constructor();
     // @internal
     acquire<T extends StateContainerConstructor = StateContainerConstructor>(Type: T, instanceKey?: string, options?: {

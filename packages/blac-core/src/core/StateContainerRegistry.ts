@@ -12,8 +12,14 @@ import {
   InstanceReadonlyState,
   StateContainerConstructor,
 } from '../types/utilities';
-import { resolveInstanceKey } from './resolveInstanceKey';
-import { INIT_CONFIG, INSERT_INSTANCE, SET_ACTIVE } from './symbols';
+import { assertArgs, resolveInstanceKey } from './resolveInstanceKey';
+import { destroyBindings } from './ownership';
+import {
+  INIT_CONFIG,
+  INSERT_INSTANCE,
+  SET_ACTIVE,
+  SET_REGISTRY,
+} from './symbols';
 
 /**
  * Entry in the instance registry.
@@ -25,6 +31,8 @@ export interface InstanceEntry<T = any> {
   key: string;
   /** refId to acquire count. */
   refs: Map<string, number>;
+  /** A test override also replaces isolated hook lookups. */
+  override?: boolean;
   /** Args from creation, for the dev arg-mismatch warning. */
   args?: unknown;
   argsKey?: string;
@@ -55,6 +63,8 @@ function pickRef(refs: Map<string, number>): string | undefined {
 // Most entries have just one owner. Promote to a live Map on a second
 // acquisition or inspection, and keep that Map stable for its observers.
 class RegistryEntry implements InstanceEntry {
+  declare overrideType?: StateContainerConstructor;
+  declare borrowedFrom?: StateContainerRegistry;
   declare argsKey?: string;
   declare argsMismatchWarned?: boolean;
   declare dependents?: InstanceEntry['dependents'];
@@ -68,6 +78,10 @@ class RegistryEntry implements InstanceEntry {
     readonly args?: unknown,
   ) {
     this.#owners = owners;
+  }
+
+  get override(): boolean {
+    return this.overrideType !== undefined;
   }
 
   get refs(): Map<string, number> {
@@ -233,7 +247,9 @@ export class StateContainerRegistry {
     Type: StateContainerConstructor,
     entry: RegistryEntry,
   ): boolean {
-    return this._hasNoOwners(entry) && !isKeepAliveClass(Type);
+    return (
+      !entry.borrowedFrom && this._hasNoOwners(entry) && !isKeepAliveClass(Type)
+    );
   }
 
   /** Ignores keepAlive: a keepAlive instance still deactivates. */
@@ -297,13 +313,23 @@ export class StateContainerRegistry {
       entry.sweepTimer = undefined;
     }
     const instances = this.instancesByConstructor.get(
-      container.constructor as StateContainerConstructor,
+      entry.overrideType ??
+        (container.constructor as StateContainerConstructor),
     );
     if (instances?.get(entry.key) === entry) instances.delete(entry.key);
   }
 
   /** Dispose and forget; covers an instance whose events go to another registry. */
   private _disposeEntry(entry: RegistryEntry): void {
+    if (entry.borrowedFrom && !entry.instance.$blac.disposed) {
+      try {
+        this._handleDisposed(entry.instance);
+        entry.instance[SET_ACTIVE](false, false);
+      } finally {
+        entry.instance[SET_REGISTRY](entry.borrowedFrom);
+      }
+      return;
+    }
     if (!entry.instance.$blac.disposed) {
       entry.instance.dispose();
     }
@@ -370,13 +396,26 @@ export class StateContainerRegistry {
     instanceKey: string,
     instance: InstanceType<T>,
     refs: Map<string, number> = new Map(),
+    borrow = false,
   ): void {
     const instances = this.ensureInstancesMap(Type);
     const existingEntry = instances.get(instanceKey);
     if (existingEntry && existingEntry.instance !== instance) {
       this._disposeEntry(existingEntry);
     }
+    if (existingEntry?.instance === instance) {
+      existingEntry.overrideType = Type;
+      for (const [id, count] of refs) {
+        if (!existingEntry.refs.has(id)) existingEntry.refs.set(id, count);
+      }
+      return;
+    }
     const entry = new RegistryEntry(instance, instanceKey, refs);
+    entry.overrideType = Type;
+    if (borrow) {
+      entry.borrowedFrom = instance.$blac.registry;
+      instance[SET_REGISTRY](this);
+    }
     instances.set(instanceKey, entry);
     this._indexEntry(entry);
     this.types.add(Type);
@@ -441,8 +480,13 @@ export class StateContainerRegistry {
       sweepIfUnowned?: boolean;
     } = {},
   ): InstanceType<T> {
+    if (this._destroyed)
+      throw new Error(
+        BLAC_ERROR_PREFIX + ' Cannot acquire from a destroyed registry.',
+      );
     const { canCreate = true, countRef = true } = options;
     const args = options.args;
+    assertArgs(Type, args, 'registry.acquire');
 
     const resolvedKey =
       instanceKey ?? resolveInstanceKey(Type, args as ExtractArgs<T>);
@@ -520,7 +564,11 @@ export class StateContainerRegistry {
     try {
       instance[INIT_CONFIG](config);
     } catch (error) {
-      this._releaseEdges(instance);
+      try {
+        instance.dispose();
+      } finally {
+        this._releaseEdges(instance);
+      }
       throw error;
     }
     const initialRefId = countRef
@@ -734,16 +782,17 @@ export class StateContainerRegistry {
   clearWhere(
     predicate: (instance: StateContainer<any, any, any>) => boolean,
   ): void {
-    const matches: StateContainer<any, any, any>[] = [];
+    const matches: RegistryEntry[] = [];
     for (const Type of this.types) {
-      for (const entry of this.getInstancesMap(Type).values()) {
+      for (const entry of this.instancesByConstructor.get(Type)?.values() ??
+        []) {
         if (!entry.instance.$blac.disposed && predicate(entry.instance)) {
-          matches.push(entry.instance);
+          matches.push(entry);
         }
       }
     }
-    for (const instance of matches) {
-      if (!instance.$blac.disposed) instance.dispose();
+    for (const entry of matches) {
+      if (!entry.instance.$blac.disposed) this._disposeEntry(entry);
     }
   }
 
@@ -819,8 +868,30 @@ export class StateContainerRegistry {
    * request's), so adapters do not rebind mounted consumers to new instances.
    */
   destroy(): void {
+    if (this._destroyed) return;
     this._destroyed = true;
-    this.clearAll();
+    const errors: unknown[] = [];
+    destroyBindings(this);
+    for (const Type of this.types) {
+      const entries = this.instancesByConstructor.get(Type);
+      if (!entries) continue;
+      for (const entry of Array.from(entries.values())) {
+        try {
+          this._disposeEntry(entry);
+        } catch (error) {
+          this._pruneEntry(entry.instance);
+          errors.push(error);
+        }
+      }
+    }
+    this.types.clear();
+    this.listeners.clear();
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1)
+      throw new AggregateError(
+        errors,
+        BLAC_ERROR_PREFIX + ' Registry teardown failed',
+      );
   }
 
   get destroyed(): boolean {

@@ -6,7 +6,7 @@ import {
 import { generateSimpleId } from '../utils/idGenerator';
 import { IS_DEV } from '../constants';
 import { getRegistry } from '../registry/config';
-import { resolveInstanceKey } from './resolveInstanceKey';
+import { assertArgs, resolveInstanceKey } from './resolveInstanceKey';
 import type { StateContainerRegistry } from './StateContainerRegistry';
 import type {
   ExtractArgs,
@@ -20,10 +20,12 @@ import {
   ON_DISPOSE,
   REMOVE_DEPS_OWNER,
   SET_ACTIVE,
+  SET_REGISTRY,
   WITH_TRACKED_STATE,
 } from './symbols';
 import { type EqualityFn, getBlacConfig } from '../config';
 import { getClassEquality, getBlacName } from '../utils/static-props';
+import { moveBindings } from './ownership';
 import { BlacMeta, META_BRAND, type BlacHydration } from './meta';
 
 export type PatchOptions = { merge?: 'deep' | 'shallow' };
@@ -327,6 +329,7 @@ export abstract class StateContainer<
   protected onDepsChanged(_next: Readonly<Deps>, _prev: Readonly<Deps>): void {}
 
   private _disposed = false;
+  private _lifetime?: AbortController;
   // The hydration state machine; built by the first `$blac.hydration` read.
   private _hydration: BlacHydration<S> | null = null;
   private _args?: Args;
@@ -362,6 +365,13 @@ export abstract class StateContainer<
   // Falls back to the module-global for a bare `new`'d container; a registry
   // that creates the instance overwrites this via `[INIT_CONFIG]`.
   private _registry = getRegistry();
+
+  /** @internal */
+  [SET_REGISTRY](registry: StateContainerRegistry): void {
+    if (this._registry === registry) return;
+    this._registry = registry;
+    moveBindings(this, registry);
+  }
   private _equalityFn: EqualityFn =
     getClassEquality(this.constructor as StateContainerConstructor) ??
     getBlacConfig().equality;
@@ -459,7 +469,8 @@ export abstract class StateContainer<
     }
 
     const resolve = (args?: ExtractArgs<T>): InstanceType<T> => {
-      const effectiveArgs = args ?? defaultArgs;
+      const effectiveArgs = args === undefined ? defaultArgs : args;
+      assertArgs(Type, effectiveArgs, 'depend');
       const key = resolveInstanceKey(Type, effectiveArgs);
       // Same no-ref semantics as `ensure()`, but records `this` as a
       // dependent edge on the resolved entry so the registry can sweep it
@@ -557,7 +568,7 @@ export abstract class StateContainer<
     this._instanceId = generateSimpleId(className, config.instanceId);
     // Must precede init(): init() may `depend()` or emit, and both have to
     // resolve against the owning registry.
-    this._registry = config.registry ?? this._registry;
+    if (config.registry) this[SET_REGISTRY](config.registry);
     // `created` must fire after init(): firing it first lets a plugin start
     // hydration that init()'s own seeding emit then cancels, silently
     // discarding persisted state.
@@ -596,6 +607,7 @@ export abstract class StateContainer<
     }
 
     this._disposed = true;
+    this._lifetime?.abort();
 
     if (this._hydration?.status === 'hydrating') {
       this._hydration.fail(

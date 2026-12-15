@@ -9,7 +9,7 @@ import { StructuralContainer } from '@dirtytalk/structural';
 import { StructuralContainerOptions } from '@dirtytalk/structural';
 
 // @public (undocumented)
-export function blacTestSetup(): void;
+export function blacTestSetup(options?: TestScopeOptions): void;
 
 // Warning: (ae-forgotten-export) The symbol "StateContainerInstance" needs to be exported by the entry point testing.d.ts
 //
@@ -45,14 +45,54 @@ export interface CubitStubOptions<T extends StateContainerConstructor> {
 // @public
 export function flush(): Promise<void>;
 
+// @public
+export function inspectRegistry(registry?: StateContainerRegistry): RegistryDiagnostic[];
+
 // @public (undocumented)
 export function overrideEnsure<T extends StateContainerConstructor, R>(BlocClass: T, instance: InstanceType<T>, fn: () => R, args?: ExtractArgs<T>): R;
 
 // @public (undocumented)
 export function registerOverride<T extends StateContainerConstructor>(BlocClass: T, instance: InstanceType<T>, args?: ExtractArgs<T>): void;
 
+// @public (undocumented)
+export interface RegistryDiagnostic {
+    // (undocumented)
+    dependents: string[];
+    // (undocumented)
+    key: string;
+    // (undocumented)
+    name: string;
+    // (undocumented)
+    override: boolean;
+    // (undocumented)
+    owners: {
+        id: string;
+        count: number;
+    }[];
+    // (undocumented)
+    subscribers: number;
+}
+
 // @public
 export function setStubDeps<B extends StateContainerInstance>(instance: B, deps: Partial<B['deps']>): void;
+
+// @public
+export function startTestScope(options?: TestScopeOptions): TestScope;
+
+// @public (undocumented)
+export interface TestScope {
+    // (undocumented)
+    dispose(this: void): void;
+    // (undocumented)
+    registry: StateContainerRegistry;
+}
+
+// @public (undocumented)
+export interface TestScopeOptions {
+    checkLeaks?: boolean | 'owners';
+    // Warning: (ae-forgotten-export) The symbol "StateContainer" needs to be exported by the entry point testing.d.ts
+    keep?: readonly StateContainer<any, any, any>[];
+}
 
 // @public
 export function waitForState<B extends StateContainerInstance>(bloc: B, predicate: (state: B['state']) => boolean, input?: {
@@ -67,6 +107,9 @@ export function withBlocState<T extends StateContainerConstructor>(BlocClass: T,
 
 // @public (undocumented)
 export function withTestRegistry<T>(fn: (registry: StateContainerRegistry) => T): T;
+
+// @public
+export function withTestScope<T>(fn: (registry: StateContainerRegistry) => T, options?: TestScopeOptions): T;
 
 // (No @packageDocumentation comment for this package)
 

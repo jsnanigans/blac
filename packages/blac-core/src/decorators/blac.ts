@@ -11,6 +11,8 @@ export interface BlacOptions {
    * `keepAlive` inherited from a base class.
    */
   keepAlive?: boolean;
+  /** Require explicit construction args or a matching React provider. Inherited unless disabled. */
+  requiresArgs?: boolean;
   /**
    * Give each `useBloc` mount its own private instance, disposed when that
    * component unmounts. Applies to `useBloc` only; `ensure`/`acquire` still
@@ -73,6 +75,9 @@ export function blac(options: BlacOptions) {
   ): T {
     if (options.keepAlive !== undefined) {
       (target as any)[BLAC_STATIC_PROPS.KEEP_ALIVE] = options.keepAlive;
+    }
+    if (options.requiresArgs !== undefined) {
+      (target as any)[BLAC_STATIC_PROPS.REQUIRES_ARGS] = options.requiresArgs;
     }
     if (options.isolated !== undefined) {
       (target as any)[BLAC_STATIC_PROPS.ISOLATED] = options.isolated;

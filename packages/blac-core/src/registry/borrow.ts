@@ -1,5 +1,5 @@
 import { getRegistry } from './config';
-import { resolveInstanceKey } from '../core/resolveInstanceKey';
+import { assertArgs, resolveInstanceKey } from '../core/resolveInstanceKey';
 import type {
   ExtractArgs,
   StateContainerConstructor,
@@ -21,6 +21,7 @@ function resolveBorrowKey<T extends StateContainerConstructor>(
   BlocClass: T,
   target: BorrowTarget<T> | undefined,
 ): string {
+  assertArgs(BlocClass, target?.args, 'borrow');
   return resolveInstanceKey(BlocClass, target?.args);
 }
 
@@ -37,8 +38,12 @@ export function borrowSafe<T extends StateContainerConstructor>(
 ):
   | { error: Error; instance: null }
   | { error: null; instance: InstanceType<T> } {
-  return getRegistry().borrowSafe(
-    BlocClass,
-    resolveBorrowKey(BlocClass, target),
-  );
+  try {
+    return { error: null, instance: borrow(BlocClass, target) };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error : new Error(String(error)),
+      instance: null,
+    };
+  }
 }

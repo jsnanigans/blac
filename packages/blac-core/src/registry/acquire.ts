@@ -19,8 +19,7 @@ export function acquire<T extends StateContainerConstructor>(
   opts?: { args?: ExtractArgs<T>; refId?: string },
 ): InstanceType<T> {
   const registry = getRegistry();
-  const key = resolveInstanceKey(BlocClass, opts?.args);
-  return registry.acquire(BlocClass, key, {
+  return registry.acquire(BlocClass, undefined, {
     canCreate: true,
     countRef: true,
     refId: opts?.refId,

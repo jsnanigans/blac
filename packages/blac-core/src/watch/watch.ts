@@ -1,3 +1,5 @@
+import { assertArgs } from '../core/resolveInstanceKey';
+import { onRegistryDestroy } from '../core/ownership';
 import { ON_DISPOSE } from '../core/symbols';
 import { getRegistry } from '../registry';
 import { resolveInstanceKey } from '../registry/acquire';
@@ -45,6 +47,7 @@ export function instance<T extends StateContainerConstructor>(
   BlocClass: T,
   args?: ExtractArgs<T>,
 ): BlocRef<T> {
+  assertArgs(BlocClass, args, 'instance');
   return {
     [BLOC_REF_MARKER]: true,
     blocClass: BlocClass,
@@ -159,6 +162,7 @@ function toWatchTarget(
       args: input.args,
     };
   }
+  assertArgs(input, undefined, 'watch');
   return {
     blocClass: input,
     key: resolveInstanceKey(input),
@@ -273,7 +277,7 @@ function watchImpl(
   const registry = options?.registry ?? getRegistry();
   const create = options?.create ?? true;
   const signal = options?.signal;
-  if (signal?.aborted) return () => {};
+  if (signal?.aborted || registry.destroyed) return () => {};
 
   const targets = inputs.map((input) => toWatchTarget(registry, input));
   const refIds = targets.map(() => `_watch_${watchRefSeq++}`);
@@ -290,12 +294,13 @@ function watchImpl(
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
+    offDestroy();
     signal?.removeEventListener('abort', cleanup);
     for (const unsub of channelUnsubs) unsub?.();
     for (const unsub of disposedUnsubs) unsub?.();
     channelUnsubs.length = 0;
     disposedUnsubs.length = 0;
-    if (create) {
+    if (create && !registry.destroyed) {
       for (let i = 0; i < instances.length; i++) {
         registry.release(
           targets[i].blocClass,
@@ -338,6 +343,7 @@ function watchImpl(
     });
   };
 
+  const offDestroy = onRegistryDestroy(registry, cleanup);
   signal?.addEventListener('abort', cleanup, { once: true });
 
   try {

@@ -1,32 +1,41 @@
 import type { StateContainer } from '../core/StateContainer';
 
+/** Extra atomic value types, extensible by module augmentation for field-only classes. */
+export interface ReadonlyAtoms {
+  builtins: Date | RegExp | Promise<unknown>;
+}
+
 /**
  * Recursively mark all properties readonly. The mirror of
  * `DeepPartial` in `@dirtytalk/structural`, and carves out the same
  * built-ins for the same reason.
  *
- * - Arrays become `ReadonlyArray`, recursing into the element type.
+ * - Arrays and tuples retain their shape with readonly elements.
  * - `Map`/`Set` become their `Readonly` counterparts so their contents are
  *   frozen too, rather than only the binding.
- * - `Date | RegExp` are kept as-is; mapping over them would freeze their
- *   prototype methods instead of their (inaccessible) internal state.
+ * - Opaque values and classes with private or protected members retain their
+ *   identity. A mapped public shape cannot represent those members.
  * - Primitives and functions pass through unchanged.
  *
  * @typeParam T - The type to deeply freeze
  * @public
  */
-export type DeepReadonly<T> = T extends (...args: any[]) => any
+export type DeepReadonly<T> = T extends
+  | ((...args: any[]) => any)
+  | (abstract new (...args: any[]) => any)
   ? T
-  : T extends ReadonlyArray<infer U>
-    ? ReadonlyArray<DeepReadonly<U>>
+  : T extends readonly unknown[]
+    ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
     : T extends ReadonlyMap<infer K, infer V>
       ? ReadonlyMap<DeepReadonly<K>, DeepReadonly<V>>
       : T extends ReadonlySet<infer U>
         ? ReadonlySet<DeepReadonly<U>>
-        : T extends Date | RegExp
+        : T extends ReadonlyAtoms[keyof ReadonlyAtoms]
           ? T
           : T extends object
-            ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+            ? { [K in keyof T]: T[K] } extends T
+              ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+              : T
             : T;
 
 /**

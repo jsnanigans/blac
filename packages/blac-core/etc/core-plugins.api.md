@@ -5,7 +5,7 @@
 ```ts
 
 import { DeepPartial } from '@dirtytalk/structural';
-import type { PathSet } from '@dirtytalk/structural';
+import { PathSet } from '@dirtytalk/structural';
 import { StructuralContainer } from '@dirtytalk/structural';
 import { StructuralContainerOptions } from '@dirtytalk/structural';
 
@@ -127,5 +127,7 @@ export class PluginManager {
     install(plugin: BlacPlugin, config?: PluginConfig): void;
     uninstall(pluginName: string): void;
 }
+
+// (No @packageDocumentation comment for this package)
 
 ```

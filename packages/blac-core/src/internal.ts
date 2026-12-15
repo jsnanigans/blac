@@ -4,6 +4,7 @@
  *
  * @packageDocumentation
  */
+export { assertArgs } from './core/resolveInstanceKey';
 export { DEP_BRAND } from './core/StateContainer';
 export {
   APPLY_DEPS,

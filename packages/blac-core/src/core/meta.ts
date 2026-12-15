@@ -43,6 +43,7 @@ interface MetaInternals<S extends object> extends HydrationHost<S> {
 interface HydrationHost<S extends object> {
   _name: string;
   _disposed: boolean;
+  _lifetime?: AbortController;
   _applyHydratedState(next: S): void;
   _notifyHydration(
     status: HydrationStatus,
@@ -210,6 +211,13 @@ export class BlacMeta<S extends object = any> {
 
   get createdAt(): number {
     return this.#c._createdAt;
+  }
+
+  /** Aborts on disposal, even for an instance that never activated. */
+  get signal(): AbortSignal {
+    const lifetime = (this.#c._lifetime ??= new AbortController());
+    if (this.#c._disposed && !lifetime.signal.aborted) lifetime.abort();
+    return lifetime.signal;
   }
 
   get disposed(): boolean {

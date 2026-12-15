@@ -2,6 +2,7 @@
 export const BLAC_STATIC_PROPS = {
   /** Mark a bloc to never be auto-disposed (kept alive permanently). */
   KEEP_ALIVE: 'keepAlive',
+  REQUIRES_ARGS: 'requiresArgs',
 
   /** Give each React `useBloc` mount its own private instance. */
   ISOLATED: 'isolated',

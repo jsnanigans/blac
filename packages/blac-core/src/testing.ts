@@ -1,10 +1,16 @@
+import { assertArgs } from './core/resolveInstanceKey';
 import type { Cubit } from './core/Cubit';
+import type { StateContainer } from './core/StateContainer';
 import { getStateChangeCount } from './core/StateContainer';
-import { StateContainerRegistry } from './core/StateContainerRegistry';
+import {
+  StateContainerRegistry,
+  type InstanceEntry,
+} from './core/StateContainerRegistry';
 import {
   APPLY_DEPS,
   INIT_CONFIG,
   INSERT_INSTANCE,
+  ON_DISPOSE,
   REMOVE_DEPS_OWNER,
 } from './core/symbols';
 import { ensure, getRegistry, setRegistry } from './registry';
@@ -19,6 +25,7 @@ import type {
 
 /** Synthetic owner id used by test helpers for pre-wired deps. */
 const TESTING_DEPS_OWNER = 'testing-deps';
+const TESTING_OVERRIDE_OWNER = 'testing-override';
 
 declare const beforeEach: (fn: () => void) => void;
 declare const afterEach: (fn: () => void) => void;
@@ -43,6 +50,7 @@ export function withTestRegistry<T>(
         },
         (error) => {
           setRegistry(previous);
+          testRegistry.destroy();
           throw error;
         },
       ) as T;
@@ -51,24 +59,221 @@ export function withTestRegistry<T>(
     return result;
   } catch (error) {
     setRegistry(previous);
+    testRegistry.destroy();
     throw error;
   }
 }
 
-export function blacTestSetup(): void {
-  let savedRegistry: StateContainerRegistry;
-  let testRegistry: StateContainerRegistry;
+type TestContainer = StateContainer<any, any, any>;
+
+const scopeStubs = new WeakMap<StateContainerRegistry, Set<TestContainer>>();
+
+export interface TestScopeOptions {
+  /** Temporarily share inactive module-level singletons by identity. */
+  keep?: readonly StateContainer<any, any, any>[];
+  /** Check ownership after unmount. Set true to include subscriptions and dependents on scoped instances. */
+  checkLeaks?: boolean | 'owners';
+}
+
+export interface RegistryDiagnostic {
+  name: string;
+  key: string;
+  owners: { id: string; count: number }[];
+  subscribers: number;
+  dependents: string[];
+  override: boolean;
+}
+
+function entriesOf(
+  registry: StateContainerRegistry,
+): InstanceEntry<TestContainer>[] {
+  return registry
+    .getTypes()
+    .flatMap((Type) => Array.from(registry.getInstancesMap(Type).values()));
+}
+
+function describeEntry(
+  entry: InstanceEntry<TestContainer>,
+): RegistryDiagnostic {
+  return {
+    name: entry.instance.$blac.name,
+    key: entry.key,
+    owners: Array.from(entry.refs, ([id, count]) => ({ id, count })),
+    subscribers: entry.instance.consumerCount,
+    dependents: Array.from(entry.dependents ?? [], (owner) => owner.$blac.name),
+    override: !!entry.override,
+  };
+}
+
+/** Does not expose state, args or deps. Keys and owner IDs may include application data. */
+export function inspectRegistry(
+  registry = getRegistry(),
+): RegistryDiagnostic[] {
+  return entriesOf(registry).map(describeEntry);
+}
+
+function findLeaks(
+  registry: StateContainerRegistry,
+  stubs: Set<TestContainer>,
+  kept: ReadonlyMap<TestContainer, unknown>,
+  strict: boolean,
+) {
+  const entries = entriesOf(registry);
+  if (strict && stubs.size) {
+    const unregistered = new Set(stubs);
+    for (const { instance } of entries) unregistered.delete(instance);
+    for (const instance of unregistered) {
+      if (!instance.$blac.disposed)
+        entries.push({ instance, key: '', refs: new Map() });
+    }
+  }
+  return entries
+    .filter(
+      (entry) =>
+        Array.from(entry.refs.keys()).some(
+          (id) => !entry.override || id !== TESTING_OVERRIDE_OWNER,
+        ) ||
+        (strict &&
+          (entry.dependents?.size ||
+            (!kept.has(entry.instance) && entry.instance.consumerCount))),
+    )
+    .map(describeEntry);
+}
+
+export interface TestScope {
+  registry: StateContainerRegistry;
+  dispose(this: void): void;
+}
+
+/** Install a fresh global registry. Close nested scopes in reverse order. */
+export function startTestScope(options: TestScopeOptions = {}): TestScope {
+  const previous = getRegistry();
+  const registry = createTestRegistry();
+  const kept = new Map<TestContainer, { state: object; subscribers: number }>();
+  try {
+    for (const instance of options.keep ?? []) {
+      if (kept.has(instance)) continue;
+      const Type = instance.constructor as StateContainerConstructor;
+      const key = resolveInstanceKey(Type, instance.args);
+      const entry = previous.getInstancesMap(Type).get(key);
+      if (
+        instance.$blac.disposed ||
+        entry?.instance !== instance ||
+        instance.$blac.registry !== previous ||
+        entry.refs.size ||
+        entry.dependents?.size
+      ) {
+        throw new Error(
+          '[blac] keep requires an inactive singleton in the current registry: ' +
+            Type.name,
+        );
+      }
+      kept.set(instance, {
+        state: instance.state,
+        subscribers: instance.consumerCount,
+      });
+      registry[INSERT_INSTANCE](Type, key, instance, new Map(), true);
+    }
+  } catch (error) {
+    registry.destroy();
+    throw error;
+  }
+  setRegistry(registry);
+  const stubs = new Set<TestContainer>();
+  scopeStubs.set(registry, stubs);
+  let closed = false;
+  return {
+    registry,
+    dispose() {
+      if (closed) return;
+      if (getRegistry() !== registry)
+        throw new Error('[blac] Test scopes must close in reverse order');
+      closed = true;
+      const leaks = options.checkLeaks
+        ? findLeaks(registry, stubs, kept, options.checkLeaks === true)
+        : [];
+      const errors: unknown[] = [];
+      const attempt = (fn: () => void) => {
+        try {
+          fn();
+        } catch (error) {
+          errors.push(error);
+        }
+      };
+      scopeStubs.delete(registry);
+      for (const stub of stubs) {
+        if (!stub.$blac.disposed) attempt(() => stub.dispose());
+      }
+      stubs.clear();
+      attempt(() => registry.destroy());
+      setRegistry(previous);
+      for (const [instance, initial] of kept) {
+        attempt(() => {
+          if (instance.$blac.disposed)
+            throw new Error(
+              '[blac] Kept singleton was disposed: ' + instance.$blac.name,
+            );
+          if (instance.state !== initial.state)
+            (instance as Cubit).emit(initial.state);
+          if (
+            options.checkLeaks &&
+            instance.consumerCount > initial.subscribers
+          )
+            throw new Error(
+              '[blac] Leaked subscriber on ' + instance.$blac.name,
+            );
+        });
+      }
+      kept.clear();
+      if (leaks.length) {
+        const summary = leaks.map(
+          (e) =>
+            e.name +
+            ' (' +
+            e.owners.filter(
+              ({ id }) => !e.override || id !== TESTING_OVERRIDE_OWNER,
+            ).length +
+            ' owners, ' +
+            e.subscribers +
+            ' subscribers, ' +
+            e.dependents.length +
+            ' dependents)',
+        );
+        errors.push(
+          new Error('[blac] Unreleased test instances: ' + summary.join(', ')),
+        );
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1)
+        throw new AggregateError(errors, '[blac] Test scope teardown failed');
+    },
+  };
+}
+
+/** Like withTestRegistry, but destroys owned instances on return or rejection. */
+export function withTestScope<T>(
+  fn: (registry: StateContainerRegistry) => T,
+  options?: TestScopeOptions,
+): T {
+  const scope = startTestScope(options);
+  let result: T;
+  try {
+    result = fn(scope.registry);
+    if (result instanceof Promise) return result.finally(scope.dispose) as T;
+  } catch (error) {
+    scope.dispose();
+    throw error;
+  }
+  scope.dispose();
+  return result;
+}
+
+export function blacTestSetup(options?: TestScopeOptions): void {
+  let scope: TestScope;
   beforeEach(() => {
-    savedRegistry = getRegistry();
-    testRegistry = createTestRegistry();
-    setRegistry(testRegistry);
+    scope = startTestScope(options);
   });
-  afterEach(() => {
-    // Not `clearAll()`: components a test left mounted must not re-render
-    // onto new instances while they are being torn down.
-    testRegistry.destroy();
-    setRegistry(savedRegistry);
-  });
+  afterEach(() => scope.dispose());
 }
 
 export function registerOverride<T extends StateContainerConstructor>(
@@ -77,12 +282,27 @@ export function registerOverride<T extends StateContainerConstructor>(
   args?: ExtractArgs<T>,
 ): void {
   const registry = getRegistry();
+  assertArgs(BlocClass, args, 'registerOverride');
   const key = resolveInstanceKey(BlocClass, args);
+  const source = instance.$blac.registry;
+  const borrow = source !== registry;
+  if (instance.$blac.disposed || source.destroyed)
+    throw new Error('[blac] Cannot register a disposed override.');
+  if (
+    borrow &&
+    entriesOf(source).some(
+      (entry) =>
+        entry.instance === instance &&
+        (entry.refs.size || entry.dependents?.size),
+    )
+  )
+    throw new Error('[blac] External overrides must be inactive.');
   registry[INSERT_INSTANCE](
     BlocClass,
     key,
     instance,
-    new Map([['testing-override', 1]]),
+    new Map([[TESTING_OVERRIDE_OWNER, 1]]),
+    borrow,
   );
 }
 
@@ -92,7 +312,7 @@ export function overrideEnsure<T extends StateContainerConstructor, R>(
   fn: () => R,
   args?: ExtractArgs<T>,
 ): R {
-  return withTestRegistry(() => {
+  return withTestScope(() => {
     registerOverride(BlocClass, instance, args);
     return fn();
   });
@@ -122,26 +342,33 @@ export function createCubitStub<T extends StateContainerConstructor>(
   BlocClass: T,
   options?: CubitStubOptions<T>,
 ): InstanceType<T> {
+  assertArgs(BlocClass, options?.args, 'createCubitStub');
   const instance = new BlocClass() as InstanceType<T>;
-  instance[INIT_CONFIG]({ args: options?.args });
+  scopeStubs.get(getRegistry())?.add(instance);
+  try {
+    instance[INIT_CONFIG]({ args: options?.args });
 
-  if (options?.state != null) {
-    applyState(instance, options.state);
-  }
-  if (options?.methods) {
-    for (const [key, impl] of Object.entries(options.methods)) {
-      if (typeof impl === 'function') {
-        (instance as any)[key] = impl;
+    if (options?.state != null) {
+      applyState(instance, options.state);
+    }
+    if (options?.methods) {
+      for (const [key, impl] of Object.entries(options.methods)) {
+        if (typeof impl === 'function') {
+          (instance as any)[key] = impl;
+        }
       }
     }
-  }
 
-  // Pre-wire deps via the core merge path so onDepsChanged fires in tests.
-  if (options?.deps != null) {
-    setStubDeps(instance, options.deps);
-  }
+    // Pre-wire deps via the core merge path so onDepsChanged fires in tests.
+    if (options?.deps != null) {
+      setStubDeps(instance, options.deps);
+    }
 
-  return instance;
+    return instance;
+  } catch (error) {
+    instance.dispose();
+    throw error;
+  }
 }
 
 /**
@@ -188,7 +415,8 @@ function applyState(instance: object, state: unknown): void {
     typeof state === 'object' &&
     state !== null
   ) {
-    target.patch(state);
+    if (Array.isArray(state)) target.emit(state);
+    else target.patch(state, { merge: 'shallow' });
   } else {
     target.emit(state as any);
   }
@@ -237,17 +465,29 @@ export function waitForState<B extends StateContainerInstance>(
   predicate: (state: B['state']) => boolean,
   { timeout = 1000 }: { timeout?: number } = {},
 ): Promise<B['state']> {
-  if (predicate(bloc.state)) return Promise.resolve(bloc.state);
-
   return new Promise((resolve, reject) => {
+    const disposed = () =>
+      new Error('[blac] waitForState(): container disposed');
+    if (bloc.$blac.disposed) return reject(disposed());
+    if (predicate(bloc.state)) return resolve(bloc.state);
     const settle = () => {
       clearTimeout(timer);
       unsubscribe();
+      off();
     };
     const unsubscribe = bloc.subscribe(() => {
-      if (!predicate(bloc.state)) return;
+      try {
+        if (!predicate(bloc.state)) return;
+        settle();
+        resolve(bloc.state);
+      } catch (error) {
+        settle();
+        reject(error);
+      }
+    });
+    const off = bloc[ON_DISPOSE](() => {
       settle();
-      resolve(bloc.state);
+      reject(disposed());
     });
     const timer = setTimeout(() => {
       settle();
