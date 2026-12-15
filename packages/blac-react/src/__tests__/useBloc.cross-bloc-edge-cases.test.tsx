@@ -15,7 +15,7 @@ class DeepABloc extends Cubit<{ value: number }> {
   increment = () => this.emit({ value: this.state.value + 1 });
 
   get computed() {
-    return this.state.value + this.deepB.untracked().computed;
+    return this.state.value + this.deepB.track()[1].computed;
   }
 }
 
@@ -29,7 +29,7 @@ class DeepBBloc extends Cubit<{ value: number }> {
   increment = () => this.emit({ value: this.state.value + 1 });
 
   get computed() {
-    return this.state.value + this.deepC.untracked().computed;
+    return this.state.value + this.deepC.track()[1].computed;
   }
 }
 
@@ -132,13 +132,7 @@ describe('useBloc - cross-bloc edge cases', () => {
 
     const Component = () => {
       renderCount++;
-      // Subscribe to every link in the chain so changes propagate.
-      const [stateC] = useBloc(DeepCBloc);
-      const [stateB] = useBloc(DeepBBloc);
       const [, blocA] = useBloc(DeepABloc);
-      // Touch dependent state so auto-track records the paths.
-      void stateC.value;
-      void stateB.value;
 
       return (
         <div>
@@ -159,6 +153,27 @@ describe('useBloc - cross-bloc edge cases', () => {
 
     expect(renderCount).toBe(2);
     expect(screen.getByTestId('value').textContent).toBe('112');
+  });
+
+  it('reads an untracked dependency again only when the parent renders', async () => {
+    class Parent extends Cubit<{ n: number }> {
+      private child = this.depend(DeepCBloc);
+      constructor() {
+        super({ n: 0 });
+      }
+      get total() {
+        return this.state.n + this.child.untracked().computed;
+      }
+    }
+    function Probe() {
+      const [, parent] = useBloc(Parent);
+      return <span>{parent.total}</span>;
+    }
+    const view = render(<Probe />);
+    await act(async () => borrow(DeepCBloc).increment());
+    expect(view.container.textContent).toBe('100');
+    await act(async () => borrow(Parent).patch({ n: 1 }));
+    expect(view.container.textContent).toBe('102');
   });
 
   it('should handle dynamically changing dependencies', async () => {
@@ -265,11 +280,7 @@ describe('useBloc - cross-bloc edge cases', () => {
 
   it('should propagate multiple dependency changes through cached deps', async () => {
     const Component = () => {
-      const [stateC] = useBloc(DeepCBloc);
-      const [stateB] = useBloc(DeepBBloc);
       const [, blocA] = useBloc(DeepABloc);
-      void stateC.value;
-      void stateB.value;
 
       return <div data-testid="value">{blocA.computed}</div>;
     };

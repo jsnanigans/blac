@@ -56,8 +56,7 @@ describe('E — RegistryProvider scoping', () => {
 
     function ScopedProbe() {
       const [, cart] = useBloc(CartCubit);
-      void cart.total; // exercises the dep-reconcile lane via `.track()`
-      return null;
+      return <output>{cart.total}</output>;
     }
 
     await act(async () => {
@@ -68,6 +67,7 @@ describe('E — RegistryProvider scoping', () => {
       );
     });
 
+    expect(screen.getByRole('status').textContent).toBe('200');
     expect(scopedRegistry.getInstancesMap(PriceCubit).size).toBe(1);
     expect(getRegistry().getInstancesMap(PriceCubit).size).toBe(0);
   });
