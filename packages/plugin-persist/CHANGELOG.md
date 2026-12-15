@@ -1,5 +1,14 @@
 # @blac/plugin-persist
 
+## 0.0.18
+
+### Patch Changes
+
+- 58e7277: Reject malformed IndexedDB records and cancel queued writes when clearing a record.
+- bf0fea1: Bundle ESM and CommonJS declarations for NodeNext consumers.
+- Updated dependencies [6575d9a]
+  - @blac/core@2.3.0
+
 ## 0.0.17
 
 ### Patch Changes

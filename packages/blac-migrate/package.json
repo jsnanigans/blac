@@ -1,6 +1,6 @@
 {
   "name": "@blac/migrate",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Check and migrate BlaC v1 TypeScript and JavaScript sources",
   "license": "MIT",
   "repository": {

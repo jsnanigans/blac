@@ -1,5 +1,12 @@
 # @blac/core
 
+## 2.3.0
+
+### Minor Changes
+
+- 6575d9a: Add registry-scoped signals, a disposal signal and diagnostics for missing required arguments. Test scopes can retain selected instances between tests. Readonly state now preserves nominal value types.
+- bf0fea1: Bundle ESM and CommonJS declarations for NodeNext consumers.
+
 ## 2.2.0
 
 ### Minor Changes

@@ -1,5 +1,17 @@
 # @blac/react
 
+## 2.2.0
+
+### Minor Changes
+
+- 1e5138a: Honor required arguments in `useBloc` and install dependencies after React commits the render. Test helpers release registries on unmount and support overrides for isolated consumers.
+- bf0fea1: Bundle ESM and CommonJS declarations for NodeNext consumers.
+
+### Patch Changes
+
+- Updated dependencies [6575d9a]
+  - @blac/core@2.3.0
+
 ## 2.1.6
 
 ### Patch Changes

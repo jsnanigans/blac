@@ -1,5 +1,17 @@
 # @blac/async
 
+## 0.1.0
+
+### Minor Changes
+
+- c7383b96: Track and drain pending tasks, keep only the latest result and run mutations exclusively.
+- bf0fea1: Bundle ESM and CommonJS declarations for NodeNext consumers.
+
+### Patch Changes
+
+- Updated dependencies [6575d9a]
+  - @blac/core@2.3.0
+
 ## 0.0.1
 
 ### Patch Changes
