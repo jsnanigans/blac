@@ -26,7 +26,7 @@ export interface DepProxyEntry {
 interface DepEntry {
   // One live set per `.track()` call, merged at commit: reads keep landing in
   // each call's own set until the render ends.
-  parts: PathSet[];
+  parts: PathSet[] | null;
   paths: PathSet;
   Type: StateContainerConstructor;
   key: string;
@@ -57,7 +57,7 @@ interface DepSub {
  * abandoned renders cannot corrupt the live committed subscriptions.
  */
 export class RenderDepCapture {
-  private primaryParts: PathSet[];
+  private primaryParts: PathSet[] | null = null;
   private primaryPaths: PathSet;
   entries: Map<StateContainer, DepEntry> | null = null;
   private cleanups: RenderCleanup[] | null = null;
@@ -72,7 +72,6 @@ export class RenderDepCapture {
     private readonly primaryDisarm: () => void,
   ) {
     this.primaryPaths = primaryPaths;
-    this.primaryParts = [primaryPaths];
   }
 
   get settledPrimaryPaths(): PathSet {
@@ -94,7 +93,7 @@ export class RenderDepCapture {
       // Mid-render mutation of the primary container: track without a cache so
       // the active primary render session is not disarmed.
       const result = trackRender(dep.state, dep.interner);
-      this.primaryParts.push(result.paths);
+      (this.primaryParts ??= [this.primaryPaths]).push(result.paths);
       const depProxy = getDepProxy(dep);
       depProxy.trackedRef.current = result.value;
       (this.cleanups ??= []).push({
@@ -115,7 +114,7 @@ export class RenderDepCapture {
       // `existing`'s active session is not disarmed, while keeping the original
       // `renderedState` so commit detects the state change since initial read.
       const result = trackRender(dep.state, dep.interner);
-      existing.parts.push(result.paths);
+      (existing.parts ??= [existing.paths]).push(result.paths);
       const depProxy = getDepProxy(dep);
       depProxy.trackedRef.current = result.value;
       (this.cleanups ??= []).push({
@@ -136,7 +135,7 @@ export class RenderDepCapture {
       assignedValue: result.value,
     });
     entries.set(dep, {
-      parts: [result.paths],
+      parts: null,
       paths: result.paths,
       Type,
       key,
@@ -153,10 +152,10 @@ export class RenderDepCapture {
    * Idempotent so StrictMode simulated remounts can commit the same capture.
    */
   settle(): PathSet {
-    this.primaryPaths = mergeParts(this.primaryParts);
+    if (this.primaryParts) this.primaryPaths = mergeParts(this.primaryParts);
     if (this.entries !== null) {
       for (const entry of this.entries.values()) {
-        entry.paths = mergeParts(entry.parts);
+        if (entry.parts) entry.paths = mergeParts(entry.parts);
       }
     }
     return this.primaryPaths;
@@ -180,7 +179,7 @@ export class RenderDepCapture {
         item.trackedRef.current = null;
       }
     }
-    cleanups.length = 0;
+    this.cleanups = null;
   }
 }
 
@@ -381,7 +380,6 @@ function sameEntry(a: DepEntry, b: DepEntry): boolean {
 }
 
 function mergeParts(parts: PathSet[]): PathSet {
-  if (parts.length === 1) return parts[0];
   const out = new Set<number>();
   for (const part of parts) {
     if (part === ALL_PATHS) return ALL_PATHS;

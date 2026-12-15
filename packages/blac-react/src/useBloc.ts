@@ -12,6 +12,7 @@ import {
 import {
   ALL_PATHS,
   emptyPathSet,
+  pathSetEquals,
   trackRender,
   ProxyCache,
   type Consumer as PathConsumer,
@@ -207,6 +208,7 @@ const NO_PATHS: PathSet = emptyPathSet();
 const NO_DEPS: [] = [];
 
 interface PrimaryBinding {
+  container: StateContainer;
   proxyCache: ProxyCache | null;
   trackedRef: { current: unknown };
   activeSession: { current: RenderDepCapture | null };
@@ -236,7 +238,7 @@ interface RenderPlan {
 interface Consumer {
   id: string;
   primaryRefId: string;
-  bindings: WeakMap<StateContainer, PrimaryBinding>;
+  bindings: PrimaryBinding | WeakMap<StateContainer, PrimaryBinding> | null;
   committedRegistry: StateContainerRegistry | null;
   committedBinding: PrimaryBinding | null;
   committedIsSelectMode: boolean;
@@ -258,7 +260,7 @@ interface Consumer {
   /** `null` until the first commit and after unmount. */
   subscription: PathConsumer | null;
   subscribedTo: StateContainer | null;
-  deps: DepSession;
+  deps: DepSession | null;
   // The instance the consumer holds a ref on, claimed at commit so acquire
   // and release pair exactly.
   ownedClass: StateContainerConstructor | null;
@@ -273,7 +275,7 @@ function createConsumer(): Consumer {
   const consumer: Consumer = {
     id,
     primaryRefId: `useBloc@${id}`,
-    bindings: new WeakMap(),
+    bindings: null,
     committedRegistry: null,
     committedBinding: null,
     committedIsSelectMode: false,
@@ -304,7 +306,7 @@ function createConsumer(): Consumer {
     interest: NO_PATHS,
     subscription: null,
     subscribedTo: null,
-    deps: null as unknown as DepSession,
+    deps: null,
     ownedClass: null,
     ownedKey: '',
     ownedRegistry: null,
@@ -319,14 +321,13 @@ function createConsumer(): Consumer {
         detach(consumer);
       } finally {
         try {
-          consumer.deps.dispose();
+          consumer.deps?.dispose();
         } finally {
           finishTracking(consumer.committedBinding);
         }
       }
     }
   };
-  consumer.deps = new DepSession(id, consumer.bump);
   return consumer;
 }
 
@@ -346,15 +347,22 @@ function getOrCreateBinding(
   container: StateContainer,
   registry: StateContainerRegistry,
 ): PrimaryBinding {
-  const existing = consumer.bindings.get(container);
-  if (existing !== undefined) return existing;
+  // Most hook instances never switch containers.
+  const bindings = consumer.bindings;
+  if (bindings instanceof WeakMap) {
+    const existing = bindings.get(container);
+    if (existing !== undefined) return existing;
+  } else if (bindings?.container === container) {
+    return bindings;
+  }
 
   const trackedRef = { current: null as unknown };
   const activeSession = { current: null as RenderDepCapture | null };
-  const depProxies = new WeakMap<StateContainer, DepProxyEntry>();
+  let depProxies: WeakMap<StateContainer, DepProxyEntry> | undefined;
   let depWrappers: WeakMap<object, unknown> | undefined;
 
   const getDepProxy = (dep: StateContainer): DepProxyEntry => {
+    depProxies ??= new WeakMap();
     const cached = depProxies.get(dep);
     if (cached !== undefined) return cached;
     const entryRef = { current: null as unknown };
@@ -375,7 +383,7 @@ function getOrCreateBinding(
     const wrapper = makeDepWrapper(
       handle as DepHandleLike,
       registry,
-      consumer.deps,
+      (consumer.deps ??= new DepSession(consumer.id, consumer.bump)),
       activeSession,
       getDepProxy,
     );
@@ -384,12 +392,22 @@ function getOrCreateBinding(
   };
 
   const binding: PrimaryBinding = {
+    container,
     proxyCache: null,
     trackedRef,
     activeSession,
     trackedBloc: buildTrackedProxy(container, trackedRef, onDepHandle),
   };
-  consumer.bindings.set(container, binding);
+  if (bindings === null) {
+    consumer.bindings = binding;
+  } else {
+    const cache =
+      bindings instanceof WeakMap
+        ? bindings
+        : new WeakMap([[bindings.container, bindings]]);
+    cache.set(container, binding);
+    consumer.bindings = cache;
+  }
   return binding;
 }
 
@@ -502,7 +520,7 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
   // Never apply paths or activate dependencies captured from a stale instance.
   if (live !== plan.container || live.$blac.disposed) {
     detach(consumer);
-    consumer.deps.clear();
+    consumer.deps?.clear();
     consumer.onDisposed();
     return;
   }
@@ -513,7 +531,7 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
       setInterest(consumer, ALL_PATHS);
     }
     // Drop any obsolete auto-tracked dep subscriptions and read-memory caches.
-    consumer.deps.clear();
+    consumer.deps?.clear();
     plan.binding.proxyCache = null;
 
     if (live.state !== plan.renderedState) {
@@ -528,6 +546,14 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
   const primaryPaths = renderDeps.settle();
   const attached = attach(consumer, live, primaryPaths);
   let needsRetry = live.state !== plan.renderedState;
+
+  if (consumer.deps === null) {
+    if (!attached && !pathSetEquals(consumer.interest, primaryPaths)) {
+      setInterest(consumer, primaryPaths);
+    }
+    if (needsRetry) consumer.bump();
+    return;
+  }
 
   if (!attached && consumer.deps.isUnchanged(renderDeps)) {
     if (consumer.deps.hasStaleSnapshots(renderDeps)) {
