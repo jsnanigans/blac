@@ -143,7 +143,6 @@ export function useBloc<
 
   const rawState = container.state as ExtractState<T>;
   const select = options?.select;
-  const isSelectMode = select !== undefined;
 
   let state: ExtractState<T>;
   let selection: unknown[] | null = null;
@@ -161,17 +160,17 @@ export function useBloc<
       (binding.proxyCache ??= new ProxyCache()),
     );
     state = tracked.value as ExtractState<T>;
-    binding.trackedRef.current = tracked.value;
+    binding.current = tracked.value;
     renderDeps = new RenderDepCapture(
       container,
       rawState,
       tracked.value,
       binding.trackedBloc,
       tracked.paths,
-      binding.trackedRef,
+      binding,
       tracked.disarm,
     );
-    binding.activeSession.current = renderDeps;
+    binding.activeSession = renderDeps;
   }
 
   const plan: RenderPlan = {
@@ -182,7 +181,6 @@ export function useBloc<
     container,
     binding,
     renderedState: rawState,
-    isSelectMode,
     select: select as ((state: any, bloc: any) => unknown[]) | undefined,
     selection,
     renderDeps,
@@ -207,12 +205,51 @@ const noop = (): void => {};
 const NO_PATHS: PathSet = emptyPathSet();
 const NO_DEPS: [] = [];
 
-interface PrimaryBinding {
-  container: StateContainer;
-  proxyCache: ProxyCache | null;
-  trackedRef: { current: unknown };
-  activeSession: { current: RenderDepCapture | null };
-  trackedBloc: StateContainer;
+class PrimaryBinding {
+  current: unknown = null;
+  activeSession: RenderDepCapture | null = null;
+  proxyCache: ProxyCache | null = null;
+  readonly trackedBloc: StateContainer;
+  private depProxies?: WeakMap<StateContainer, DepProxyEntry>;
+  private depWrappers?: WeakMap<object, DepHandleLike>;
+
+  constructor(
+    readonly container: StateContainer,
+    private readonly consumer: Consumer,
+    private readonly registry: StateContainerRegistry,
+  ) {
+    this.trackedBloc = buildTrackedProxy(container, this, this.onDepHandle);
+  }
+
+  getDepProxy(dep: StateContainer): DepProxyEntry {
+    const proxies = (this.depProxies ??= new WeakMap());
+    let entry = proxies.get(dep);
+    if (!entry) {
+      const trackedRef = { current: null };
+      entry = {
+        trackedRef,
+        proxy: buildTrackedProxy(dep, trackedRef, this.onDepHandle),
+      };
+      proxies.set(dep, entry);
+    }
+    return entry;
+  }
+
+  private readonly onDepHandle = (handle: object): DepHandleLike => {
+    const wrappers = (this.depWrappers ??= new WeakMap());
+    let wrapper = wrappers.get(handle);
+    if (!wrapper) {
+      const { consumer } = this;
+      wrapper = makeDepWrapper(
+        handle as DepHandleLike,
+        this.registry,
+        (consumer.deps ??= new DepSession(consumer.id, consumer.bump)),
+        this,
+      );
+      wrappers.set(handle, wrapper);
+    }
+    return wrapper;
+  };
 }
 
 interface RenderPlan {
@@ -223,7 +260,6 @@ interface RenderPlan {
   container: StateContainer;
   binding: PrimaryBinding;
   renderedState: unknown;
-  isSelectMode: boolean;
   select: ((state: any, bloc: any) => unknown[]) | undefined;
   selection: unknown[] | null;
   renderDeps: RenderDepCapture | null;
@@ -241,7 +277,6 @@ interface Consumer {
   bindings: PrimaryBinding | WeakMap<StateContainer, PrimaryBinding> | null;
   committedRegistry: StateContainerRegistry | null;
   committedBinding: PrimaryBinding | null;
-  committedIsSelectMode: boolean;
   committedSelect: ((state: any, bloc: any) => unknown[]) | undefined;
   committedSelection: unknown[] | null;
   subscribe: (onStoreChange: () => void) => () => void;
@@ -278,7 +313,6 @@ function createConsumer(): Consumer {
     bindings: null,
     committedRegistry: null,
     committedBinding: null,
-    committedIsSelectMode: false,
     committedSelect: undefined,
     committedSelection: null,
     subscribe: (onStoreChange) => {
@@ -333,12 +367,12 @@ function createConsumer(): Consumer {
 
 function finishTracking(
   binding: PrimaryBinding | null,
-  capture = binding?.activeSession.current,
+  capture = binding?.activeSession,
 ): void {
   if (!binding || !capture) return;
   capture.finishRender();
-  if (binding.activeSession.current === capture) {
-    binding.activeSession.current = null;
+  if (binding.activeSession === capture) {
+    binding.activeSession = null;
   }
 }
 
@@ -356,48 +390,7 @@ function getOrCreateBinding(
     return bindings;
   }
 
-  const trackedRef = { current: null as unknown };
-  const activeSession = { current: null as RenderDepCapture | null };
-  let depProxies: WeakMap<StateContainer, DepProxyEntry> | undefined;
-  let depWrappers: WeakMap<object, unknown> | undefined;
-
-  const getDepProxy = (dep: StateContainer): DepProxyEntry => {
-    depProxies ??= new WeakMap();
-    const cached = depProxies.get(dep);
-    if (cached !== undefined) return cached;
-    const entryRef = { current: null as unknown };
-    const entry: DepProxyEntry = {
-      trackedRef: entryRef,
-      proxy: buildTrackedProxy(dep, entryRef, onDepHandle),
-    };
-    depProxies.set(dep, entry);
-    return entry;
-  };
-
-  // Dep proxies get `onDepHandle` too, so nested `.track()` calls (A→B→C)
-  // record into the active render session.
-  const onDepHandle = (handle: object): unknown => {
-    depWrappers ??= new WeakMap();
-    const cached = depWrappers.get(handle);
-    if (cached !== undefined) return cached;
-    const wrapper = makeDepWrapper(
-      handle as DepHandleLike,
-      registry,
-      (consumer.deps ??= new DepSession(consumer.id, consumer.bump)),
-      activeSession,
-      getDepProxy,
-    );
-    depWrappers.set(handle, wrapper);
-    return wrapper;
-  };
-
-  const binding: PrimaryBinding = {
-    container,
-    proxyCache: null,
-    trackedRef,
-    activeSession,
-    trackedBloc: buildTrackedProxy(container, trackedRef, onDepHandle),
-  };
+  const binding = new PrimaryBinding(container, consumer, registry);
   if (bindings === null) {
     consumer.bindings = binding;
   } else {
@@ -439,15 +432,13 @@ function detach(consumer: Consumer): void {
 }
 
 function onChange(consumer: Consumer): void {
-  if (consumer.committedIsSelectMode) {
-    const select = consumer.committedSelect;
-    const container = consumer.subscribedTo;
-    if (select && container !== null) {
-      const next = select(container.state, container);
-      const prev = consumer.committedSelection;
-      if (prev !== null && shallowArrayEqual(prev, next)) return;
-      consumer.committedSelection = next;
-    }
+  const select = consumer.committedSelect;
+  const container = consumer.subscribedTo;
+  if (select && container !== null) {
+    const next = select(container.state, container);
+    const prev = consumer.committedSelection;
+    if (prev !== null && shallowArrayEqual(prev, next)) return;
+    consumer.committedSelection = next;
   }
   consumer.bump();
 }
@@ -513,7 +504,6 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
 
   consumer.committedRegistry = plan.registry;
   consumer.committedBinding = plan.binding;
-  consumer.committedIsSelectMode = plan.isSelectMode;
   consumer.committedSelect = plan.select;
   consumer.committedSelection = plan.selection;
 
@@ -525,7 +515,7 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
     return;
   }
 
-  if (plan.isSelectMode) {
+  if (plan.select) {
     const attached = attach(consumer, live, ALL_PATHS);
     if (!attached && consumer.interest !== ALL_PATHS) {
       setInterest(consumer, ALL_PATHS);
@@ -545,33 +535,11 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
 
   const primaryPaths = renderDeps.settle();
   const attached = attach(consumer, live, primaryPaths);
-  let needsRetry = live.state !== plan.renderedState;
-
-  if (consumer.deps === null) {
-    if (!attached && !pathSetEquals(consumer.interest, primaryPaths)) {
-      setInterest(consumer, primaryPaths);
-    }
-    if (needsRetry) consumer.bump();
-    return;
-  }
-
-  if (!attached && consumer.deps.isUnchanged(renderDeps)) {
-    if (consumer.deps.hasStaleSnapshots(renderDeps)) {
-      needsRetry = true;
-    }
-    if (needsRetry) consumer.bump();
-    return;
-  }
-
-  if (!attached) {
+  if (!attached && !pathSetEquals(consumer.interest, primaryPaths)) {
     setInterest(consumer, primaryPaths);
   }
-  if (consumer.deps.reconcile(plan.registry, renderDeps)) {
-    needsRetry = true;
-  }
-  if (needsRetry) {
-    consumer.bump();
-  }
+  const staleDeps = consumer.deps?.reconcile(plan.registry, renderDeps);
+  if (staleDeps || live.state !== plan.renderedState) consumer.bump();
 }
 
 const setInterest = (consumer: Consumer, interest: PathSet): void => {

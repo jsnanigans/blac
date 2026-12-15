@@ -7,7 +7,6 @@ import { resolveInstanceKey } from '@blac/core';
 import { DEP_BRAND, ON_DISPOSE } from '@blac/core/internal';
 import {
   ALL_PATHS,
-  emptyPathSet,
   pathSetEquals,
   trackRender,
   ProxyCache,
@@ -16,14 +15,19 @@ import {
 } from '@dirtytalk/structural';
 import { deferRelease } from './deferRelease';
 
-const NO_PATHS: PathSet = emptyPathSet();
-
 export interface DepProxyEntry {
   trackedRef: { current: unknown };
   proxy: StateContainer;
 }
 
+interface DepBinding {
+  activeSession: RenderDepCapture | null;
+  getDepProxy(dep: StateContainer): DepProxyEntry;
+}
+
 interface DepEntry {
+  dep: StateContainer;
+  next: DepEntry | null;
   // One live set per `.track()` call, merged at commit: reads keep landing in
   // each call's own set until the render ends.
   parts: PathSet[] | null;
@@ -43,6 +47,7 @@ interface RenderCleanup {
 }
 
 interface DepSub {
+  paths: PathSet;
   consumer: Consumer;
   /** A dep disposed from outside re-renders the consumer onto its successor. */
   offDispose: () => void;
@@ -59,7 +64,8 @@ interface DepSub {
 export class RenderDepCapture {
   private primaryParts: PathSet[] | null = null;
   private primaryPaths: PathSet;
-  entries: Map<StateContainer, DepEntry> | null = null;
+  first: DepEntry | null = null;
+  private entries: Map<StateContainer, DepEntry> | null = null;
   private cleanups: RenderCleanup[] | null = null;
 
   constructor(
@@ -74,17 +80,13 @@ export class RenderDepCapture {
     this.primaryPaths = primaryPaths;
   }
 
-  get settledPrimaryPaths(): PathSet {
-    return this.primaryPaths;
-  }
-
   trackDep(
     dep: StateContainer,
     Type: StateContainerConstructor,
     key: string,
     args: unknown,
     session: DepSession,
-    getDepProxy: (dep: StateContainer) => DepProxyEntry,
+    binding: DepBinding,
   ): [unknown, StateContainer] {
     if (dep === this.primary) {
       if (dep.state === this.primaryRawState) {
@@ -94,7 +96,7 @@ export class RenderDepCapture {
       // the active primary render session is not disarmed.
       const result = trackRender(dep.state, dep.interner);
       (this.primaryParts ??= [this.primaryPaths]).push(result.paths);
-      const depProxy = getDepProxy(dep);
+      const depProxy = binding.getDepProxy(dep);
       depProxy.trackedRef.current = result.value;
       (this.cleanups ??= []).push({
         disarm: result.disarm,
@@ -104,8 +106,7 @@ export class RenderDepCapture {
       return [result.value, depProxy.proxy];
     }
 
-    const entries = (this.entries ??= new Map());
-    const existing = entries.get(dep);
+    const existing = this.find(dep);
     if (existing !== undefined) {
       if (dep.state === existing.renderedState) {
         return [existing.trackedValue, existing.proxy];
@@ -115,7 +116,7 @@ export class RenderDepCapture {
       // `renderedState` so commit detects the state change since initial read.
       const result = trackRender(dep.state, dep.interner);
       (existing.parts ??= [existing.paths]).push(result.paths);
-      const depProxy = getDepProxy(dep);
+      const depProxy = binding.getDepProxy(dep);
       depProxy.trackedRef.current = result.value;
       (this.cleanups ??= []).push({
         disarm: result.disarm,
@@ -126,7 +127,7 @@ export class RenderDepCapture {
     }
 
     const proxyCache = session.getProxyCache(dep);
-    const depProxy = getDepProxy(dep);
+    const depProxy = binding.getDepProxy(dep);
     const result = trackRender(dep.state, dep.interner, proxyCache);
     depProxy.trackedRef.current = result.value;
     (this.cleanups ??= []).push({
@@ -134,7 +135,9 @@ export class RenderDepCapture {
       trackedRef: depProxy.trackedRef,
       assignedValue: result.value,
     });
-    entries.set(dep, {
+    const entry: DepEntry = {
+      dep,
+      next: null,
       parts: null,
       paths: result.paths,
       Type,
@@ -143,8 +146,17 @@ export class RenderDepCapture {
       renderedState: dep.state,
       trackedValue: result.value,
       proxy: depProxy.proxy,
-    });
+    };
+    if (this.first === null) {
+      this.first = entry;
+    } else {
+      (this.entries ??= new Map()).set(dep, entry);
+    }
     return [result.value, depProxy.proxy];
+  }
+
+  find(dep: StateContainer): DepEntry | undefined {
+    return this.first?.dep === dep ? this.first : this.entries?.get(dep);
   }
 
   /**
@@ -153,9 +165,13 @@ export class RenderDepCapture {
    */
   settle(): PathSet {
     if (this.primaryParts) this.primaryPaths = mergeParts(this.primaryParts);
-    if (this.entries !== null) {
+    if (this.first?.parts) this.first.paths = mergeParts(this.first.parts);
+    if (this.entries !== null && this.first !== null) {
+      let tail = this.first;
       for (const entry of this.entries.values()) {
         if (entry.parts) entry.paths = mergeParts(entry.parts);
+        tail.next = entry;
+        tail = entry;
       }
     }
     return this.primaryPaths;
@@ -195,11 +211,6 @@ export class DepSession {
   // first dep a render records.
   private subs: Map<StateContainer, DepSub> | null = null;
   private proxyCaches: WeakMap<StateContainer, ProxyCache> | null = null;
-  private reconciled = false;
-  private lastPrimary: StateContainer | null = null;
-  private lastPrimaryPaths: PathSet = NO_PATHS;
-  private lastEntries: Map<StateContainer, DepEntry> | null = null;
-
   constructor(
     private readonly consumerId: string,
     private readonly onChange: () => void,
@@ -219,36 +230,6 @@ export class DepSession {
     return cache;
   }
 
-  isUnchanged(capture: RenderDepCapture): boolean {
-    if (
-      !this.reconciled ||
-      this.lastPrimary !== capture.primary ||
-      !pathSetEquals(this.lastPrimaryPaths, capture.settledPrimaryPaths)
-    ) {
-      return false;
-    }
-    const last = this.lastEntries;
-    const entries = capture.entries;
-    if ((last?.size ?? 0) !== (entries?.size ?? 0)) return false;
-    if (last === null || entries === null) return true;
-    for (const [container, entry] of entries) {
-      const prev = last.get(container);
-      if (prev === undefined || !sameEntry(prev, entry)) return false;
-    }
-    return true;
-  }
-
-  hasStaleSnapshots(capture: RenderDepCapture): boolean {
-    const entries = capture.entries;
-    if (entries === null) return false;
-    for (const [dep, entry] of entries) {
-      if (dep.$blac.disposed || dep.state !== entry.renderedState) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /**
    * Reconcile committed dependency subscriptions against `capture`.
    * Returns `true` if any dependency changed state after render (e.g., via
@@ -259,85 +240,71 @@ export class DepSession {
     registry: StateContainerRegistry,
     capture: RenderDepCapture,
   ): boolean {
-    const entries = capture.entries;
     let needsRetry = false;
-    let skipped = false;
 
     const subs = this.subs;
     if (subs !== null) {
       for (const [dep, sub] of subs) {
-        if (entries?.has(dep) !== true) {
+        if (!capture.find(dep)) {
           this.drop(dep, sub);
           subs.delete(dep);
         }
       }
     }
 
-    if (entries !== null) {
-      for (const [dep, entry] of entries) {
-        // StrictMode's simulated unmount can dispose a dep this render captured;
-        // re-render so the session resolves the live instance.
-        if (dep.$blac.disposed) {
-          needsRetry = true;
-          skipped = true;
-          continue;
-        }
-        const existing = subs?.get(dep);
-        if (existing) {
+    for (let entry = capture.first; entry !== null; entry = entry.next) {
+      const dep = entry.dep;
+      // StrictMode's simulated unmount can dispose a dep this render captured;
+      // re-render so the session resolves the live instance.
+      if (dep.$blac.disposed) {
+        needsRetry = true;
+        continue;
+      }
+      const existing = subs?.get(dep);
+      if (existing) {
+        if (!pathSetEquals(existing.paths, entry.paths)) {
           existing.consumer.setPaths(entry.paths);
-          if (dep.state !== entry.renderedState) {
-            needsRetry = true;
-          }
-          continue;
+          existing.paths = entry.paths;
         }
-        const refId = this.refId;
-        const live = registry.acquire(entry.Type, entry.key, {
-          canCreate: true,
-          countRef: true,
-          refId,
-          args: entry.args,
-        });
-        // The key now maps to another instance; re-render against that one.
-        if (live !== dep) {
-          deferRelease(registry, entry.Type, entry.key, refId, live);
-          needsRetry = true;
-          skipped = true;
-          continue;
-        }
-        if (dep.$blac.disposed) {
-          needsRetry = true;
-          skipped = true;
-          continue;
-        }
-        const consumer = dep.consume(this.onChange);
-        consumer.setPaths(entry.paths);
-        (this.subs ??= new Map()).set(dep, {
-          consumer,
-          offDispose: dep[ON_DISPOSE](() => {
-            if (!registry.destroyed) this.onChange();
-          }),
-          registry,
-          Type: entry.Type,
-          key: entry.key,
-        });
-        // Catch writes that happened during activation or sibling layout before
-        // `consume` was attached.
         if (dep.state !== entry.renderedState) {
           needsRetry = true;
         }
+        continue;
       }
-    }
-
-    if (skipped) {
-      this.reconciled = false;
-      this.lastPrimary = null;
-      this.lastPrimaryPaths = NO_PATHS;
-      this.lastEntries = null;
-    } else {
-      this.reconciled = true;
-      this.lastPrimary = capture.primary;
-      this.lastPrimaryPaths = capture.settledPrimaryPaths;
-      this.lastEntries = entries;
+      const refId = this.refId;
+      const live = registry.acquire(entry.Type, entry.key, {
+        canCreate: true,
+        countRef: true,
+        refId,
+        args: entry.args,
+      });
+      // The key now maps to another instance; re-render against that one.
+      if (live !== dep) {
+        deferRelease(registry, entry.Type, entry.key, refId, live);
+        needsRetry = true;
+        continue;
+      }
+      if (dep.$blac.disposed) {
+        needsRetry = true;
+        continue;
+      }
+      const consumer = dep.consume(this.onChange);
+      consumer.setPaths(entry.paths);
+      (this.subs ??= new Map()).set(dep, {
+        consumer,
+        paths: entry.paths,
+        offDispose: dep[ON_DISPOSE](() => {
+          if (!registry.destroyed) this.onChange();
+        }),
+        registry,
+        Type: entry.Type,
+        key: entry.key,
+      });
+      // Catch writes that happened during activation or sibling layout before
+      // `consume` was attached.
+      if (dep.state !== entry.renderedState) {
+        needsRetry = true;
+      }
     }
 
     return needsRetry;
@@ -353,10 +320,6 @@ export class DepSession {
       for (const [dep, sub] of subs) this.drop(dep, sub);
       subs.clear();
     }
-    this.reconciled = false;
-    this.lastPrimary = null;
-    this.lastPrimaryPaths = NO_PATHS;
-    this.lastEntries = null;
     this.proxyCaches = null;
   }
 
@@ -369,14 +332,6 @@ export class DepSession {
     sub.offDispose();
     deferRelease(sub.registry, sub.Type, sub.key, this.refId, dep);
   }
-}
-
-function sameEntry(a: DepEntry, b: DepEntry): boolean {
-  return (
-    pathSetEquals(a.paths, b.paths) &&
-    a.key === b.key &&
-    Object.is(a.args, b.args)
-  );
 }
 
 function mergeParts(parts: PathSet[]): PathSet {
@@ -404,7 +359,7 @@ export interface DepHandleLike {
 
 /**
  * Wrap a dep handle read inside a tracked getter. During an active auto-track
- * render (`activeSession.current` is set), `.track()` records the dep's read
+ * render (`binding.activeSession` is set), `.track()` records the dep's read
  * paths into that render's `RenderDepCapture` and returns a tracked proxy, so
  * the dep's own getters track too.
  *
@@ -416,15 +371,14 @@ export function makeDepWrapper(
   handle: DepHandleLike,
   registry: StateContainerRegistry,
   session: DepSession,
-  activeSession: { current: RenderDepCapture | null },
-  getDepProxy: (dep: StateContainer) => DepProxyEntry,
+  binding: DepBinding,
 ): DepHandleLike {
   const brand = handle[DEP_BRAND];
 
   const wrapper = {
     untracked: (options?: DepAccessOptionsLike) => handle.untracked(options),
     track: (options?: DepAccessOptionsLike) => {
-      const capture = activeSession.current;
+      const capture = binding.activeSession;
       if (capture === null) {
         return handle.track(options);
       }
@@ -438,7 +392,7 @@ export function makeDepWrapper(
         sweepIfUnowned: true,
       }) as unknown as StateContainer;
 
-      return capture.trackDep(dep, brand.Type, key, args, session, getDepProxy);
+      return capture.trackDep(dep, brand.Type, key, args, session, binding);
     },
   } as DepHandleLike;
 
