@@ -5,9 +5,15 @@ description: Model the loading lifecycle as state, guard against overlapping req
 
 import AsyncDemo from '../../../components/demos/AsyncDemo.tsx';
 
-Most real blocs eventually have to fetch something. BlaC has no special async primitive — an async action is just a method that `await`s and emits as it goes. The work is in **modelling the loading lifecycle as state** so the UI can render it, and in guarding against races when requests overlap.
+A plain async method is enough when an action has its own sequence of steps. For example, an import might validate a file, report progress and collect errors. Model the states your view needs and decide what happens if two calls overlap.
 
-This page covers the canonical loading flow, derived loading flags, a reusable "loadable" surface, cancellation, and — importantly — what BlaC does _not_ do with React Suspense.
+For standard request patterns, [`@blac/async`](/docs/guide/async-resources) supplies three helpers.
+
+| Scenario                              | Choose       | What the helper owns                                                                  |
+| ------------------------------------- | ------------ | ------------------------------------------------------------------------------------- |
+| Read a profile and refresh stale data | `resource`   | A loading slot, deduplication and refetching                                          |
+| Submit a form                         | `mutation`   | A write status slot and optional exclusive execution                                  |
+| Search as the user types              | `latestTask` | Cancellation and a commit callback for the latest result, with no required state slot |
 
 ## Async actions on a Cubit
 
@@ -293,7 +299,7 @@ function ReportView() {
 The upside of explicit modelling: error and retry are first-class states, not exceptions you have to catch at a boundary, and the loading UI lives next to the data it's loading. The cost is the `if` ladder — but with a discriminated union it's a few lines and fully type-checked.
 
 :::note[Kicking off the load]
-`onMount` fires after the bloc is acquired, so it's the natural place to start a fetch when the consuming component appears — see [useBloc](/docs/react/use-bloc). For a load that should run once per _instance_ regardless of which component mounts first, start it from the bloc's `init` hook instead; see [Cubit](/docs/core/cubit).
+Use `onMount` when **each view** should request a load. For work shared by all readers, start the request in `onActivate(signal)` and pass the signal to the fetch. Activation can repeat after deactivation. Keep `init` synchronous because React can discard a render before it owns anything. See [Cubit lifetimes](/docs/core/cubit#lifecycle-args-and-deps).
 :::
 
 ## Cancellation and cleanup
