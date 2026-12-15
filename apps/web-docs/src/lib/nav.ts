@@ -9,9 +9,7 @@ export const DOCS_NAV: NavSection[] = [
     label: 'Start',
     pages: [
       'guide/introduction',
-      'guide/philosophy',
       'guide/getting-started',
-      'guide/migrating-from-v1',
       'guide/concepts',
       'guide/inputs',
       'guide/tutorial',
@@ -21,11 +19,12 @@ export const DOCS_NAV: NavSection[] = [
     label: 'Core',
     pages: [
       'core/cubit',
-      'core/tracked',
       'core/instance-management',
       'core/bloc-communication',
+      'core/signals',
       'core/watch',
       'core/subscribe',
+      'core/tracked',
       'core/system-events',
       'core/configuration',
       'core/types',
@@ -63,11 +62,15 @@ export const DOCS_NAV: NavSection[] = [
   {
     label: 'Going deeper',
     pages: [
+      'guide/philosophy',
       'guide/mental-model',
       'guide/typescript',
-      'guide/troubleshooting',
       'guide/internals',
     ],
+  },
+  {
+    label: 'Help',
+    pages: ['guide/troubleshooting', 'guide/migrating-from-v1'],
   },
 ];
 
