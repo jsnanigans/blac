@@ -1,6 +1,6 @@
 {
   "name": "@blac/react",
-  "version": "2.1.5",
+  "version": "2.1.6",
   "license": "MIT",
   "author": "Brendan Mullins <jsnanigans@gmail.com>",
   "description": "React bindings for BlaC — useBloc hook with automatic re-render optimization",
@@ -100,7 +100,7 @@
     "deploy": "pnpm publish --access public"
   },
   "dependencies": {
-    "@dirtytalk/structural": "^0.2.0"
+    "@dirtytalk/structural": "^0.3.0"
   },
   "peerDependencies": {
     "@blac/core": "workspace:^",

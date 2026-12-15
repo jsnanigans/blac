@@ -171,6 +171,25 @@ describe('Cubit', () => {
     });
 
     describe('patch()', () => {
+      it('merges nested settings and replaces rows with complete elements', () => {
+        class Table extends Cubit<{
+          settings: { name: string; enabled: boolean };
+          rows: { id: number; label: string }[];
+        }> {}
+        const cubit = new Table({
+          settings: { name: 'table', enabled: false },
+          rows: [],
+        });
+        const rows = [{ id: 1, label: 'first' }] as const;
+        cubit.patch({ settings: { enabled: true }, rows });
+        expect(cubit.state).toEqual({
+          settings: { name: 'table', enabled: true },
+          rows,
+        });
+        // @ts-expect-error Array elements must be complete replacements.
+        cubit.patch({ rows: [{ id: 1 }] });
+      });
+
       it('should merge partial state for object types', async () => {
         const cubit = fixture.user();
         const listener = vi.fn();

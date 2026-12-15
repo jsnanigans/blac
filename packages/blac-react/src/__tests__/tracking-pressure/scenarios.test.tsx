@@ -310,9 +310,7 @@ describe('render tracking', () => {
     expect(r.renders).toBe(renders);
   });
 
-  // Structural 0.2.0 loses the child's reads after a memo bailout.
-  const memoTest = process.env.BLAC_LOCAL_DIRTYTALK ? it : it.fails;
-  memoTest('a memo child reading through a reused parent proxy', async () => {
+  it('a memo child reading through a reused parent proxy', async () => {
     class Profile extends Store<{
       user: { name: string; email: string };
       count: number;

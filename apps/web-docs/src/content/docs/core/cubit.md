@@ -174,6 +174,8 @@ patch(partial: Partial<S>, options: { merge: 'shallow' }): void
 
 **Returns:** `void`.
 
+Deep patches accept partial values for required nested objects. Supply complete values for optional fields and unions because the current value may be absent or have a different shape. Arrays are replaced as a whole, so every element must be complete. Readonly arrays are accepted.
+
 **Replace vs merge.** A deep merge cannot remove nested keys: `patch({ filters: {} })` keeps every existing filter, and patching a record without one of its entries keeps that entry. Use `{ merge: 'shallow' }` for those writes:
 
 ```ts

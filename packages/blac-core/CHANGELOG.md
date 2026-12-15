@@ -1,5 +1,17 @@
 # @blac/core
 
+## 2.2.0
+
+### Minor Changes
+
+- Upgrade to `@dirtytalk/structural` 0.3.0. Deep patches now require complete array elements and complete replacements for optional or union fields. If a patch stops compiling, supply the whole replacement value. Readonly arrays are accepted.
+- 082da1d: Add `setStubDeps(instance, deps)` and `clearStubDeps(instance)` to `@blac/core/testing`. These helpers change a stub's deps after creation so `onDepsChanged` fires, without importing `APPLY_DEPS` from the internal entry point. `setStubDeps` replaces the slice written by `createCubitStub({ deps })`; `clearStubDeps` withdraws it.
+
+### Patch Changes
+
+- a3f4e5d: Reduce memory used by active blocs. Allocate activation signals and multi-owner maps only when needed.
+- Restore activation on first lookup of a test override and sweep abandoned renders with timer-only fake clocks. Remove registry entries even when disposal emits no event, and restore plugin reference lookups when same-named classes share an ID.
+
 ## 2.1.5
 
 ### Patch Changes

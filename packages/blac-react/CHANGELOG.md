@@ -1,5 +1,15 @@
 # @blac/react
 
+## 2.1.6
+
+### Patch Changes
+
+- Upgrade to `@dirtytalk/structural` 0.3.0. Memoized children keep their subscriptions when a parent renders again.
+- a3f4e5d: Reduce memory used by mounted React consumers. Allocate dependency tracking caches and multi-instance bindings only when needed.
+- bcdb922: Keep `useBloc` subscriptions live during suspended renders, track keyed dependencies independently, and release registry references when lifecycle callbacks throw.
+- Track state reads inside bloc methods called during render, including methods on tracked dependencies. Passing a method as an event handler keeps subscriptions narrow.
+- Requires `@blac/core` 2.2.0 or later within 2.x.
+
 ## 2.1.5
 
 ### Patch Changes

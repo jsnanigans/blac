@@ -82,7 +82,7 @@ These are the patterns newcomers expect to track but don't — or that track mor
 - **Reading inside an effect does not track** — the proxy records during _render_. Anything you read inside `useEffect`, an event handler, or an async callback runs after the render proxy is gone and records nothing. Read the value in the render body (or capture it from `state` there) if it should drive re-renders.
 - **Iteration records `length` + callback leaf reads (while identity searches pin the array)** — `.map`, `.find`, `.reduce`, and `for..of` run against the proxy, recording `items.length` plus whatever leaf paths the callback reads on each item (`items.0.id`, `items.0.name`, etc.). Identity-search methods (`includes`, `indexOf`, `lastIndexOf`) bind to the raw array so `Object.is` matching works, and record the array path `items`. See [Performance](/docs/react/performance#list-rendering-patterns) for keeping list parents from re-rendering when an individual row's text or status changes.
 - **Non-plain values are leaves, not deeply tracked** — only plain objects `{}` and arrays `[]` are proxied. A `Map`, `Set`, `Date`, or class instance in your state is treated as a single leaf: BlaC detects a _reference_ change at that value's own path, but reading _into_ it (`state.cache.get(id)`) records nothing finer. Replace the whole value on update, or model that data as plain objects/arrays.
-- **Methods read off the prototype don't record** — reading `bloc.increment` without calling it records nothing (methods live on the prototype, not as own properties). This is fine: action handlers shouldn't drive re-renders.
+- Calling `bloc.double()` during render tracks the fields it reads from `this.state`. Passing `bloc.increment` as an event handler records no reads.
 - **Getter reads outside render do not track** — a getter read in an effect, event handler, async callback, or after commit sees live state but records no dependency. Read the getter in the render body if it should drive re-renders, or use `select: (state, bloc) => [bloc.total]` when you want the getter's return value to be the explicit boundary.
   :::
 
@@ -124,13 +124,11 @@ function Parent() {
 }
 ```
 
-For a memoized child this defeats the memo: the child re-renders because the
-parent did. Reads are also only recorded during render — after commit the proxy
-tree is frozen and later reads (in effects, callbacks, or timeouts) pass through
-untracked, so they never establish a dependency.
+When `Row` uses `React.memo` and the item keeps its identity, React can skip
+rendering the row. The parent stays subscribed to the fields the row read
+through that proxy. Reads in effects, callbacks, and timeouts add no subscriptions.
 
-Have the child call `useBloc` itself, or pass plain values (`item.label`) rather
-than the proxy, when you want the child to own its own dependencies.
+Have the child call `useBloc` itself if you want it to own those subscriptions.
 
 ## The `select` escape hatch
 
@@ -187,11 +185,6 @@ Tracking is built for **plain data**: plain objects and arrays with string keys 
 - **Own vs inherited** — `Object.hasOwn(obj, 'toString')` doesn't wake when an own key starts shadowing an inherited one with the same value.
 - **Shadowed array methods** — assigning an own property over an array method (`arr.map = …`) is not detected.
 - **Non-enumerable properties** — `patch` drops them from a merged object without waking their readers.
-
-Two gaps also affect plain data:
-
-- **Bloc methods called in render** read the live `this.state`, not the tracking proxy, so `bloc.double()` in render records nothing. Use a getter (getters run against the proxy) or read the state fields directly.
-- **A `memo` child reading through a parent's proxy** — when a parent passes `state.user` to a `memo` child, the child's reads count for the parent only in renders where the child renders too. After the child bails out they are lost, so the parent can miss a change the child shows. Pass the leaf values the child needs, or have the child call `useBloc` itself.
 
 ## Choosing a mode
 

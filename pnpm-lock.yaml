@@ -186,11 +186,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/blac-react
       '@dirtytalk/engine':
-        specifier: ^0.3.0
-        version: 0.3.0
+        specifier: ^0.3.1
+        version: 0.3.1
       '@dirtytalk/structural':
-        specifier: ^0.2.0
-        version: 0.2.0(react@19.2.8)
+        specifier: ^0.3.0
+        version: 0.3.0(react@19.2.8)
       '@reduxjs/toolkit':
         specifier: ^2.12.0
         version: 2.12.0(react-redux@9.3.0(@types/react@19.2.15)(react@19.2.8)(redux@5.0.1))(react@19.2.8)
@@ -329,8 +329,8 @@ importers:
   packages/blac-core:
     dependencies:
       '@dirtytalk/structural':
-        specifier: ^0.2.0
-        version: 0.2.0(react@19.2.8)
+        specifier: ^0.3.0
+        version: 0.3.0(react@19.2.8)
     devDependencies:
       '@size-limit/preset-small-lib':
         specifier: ^13.0.3
@@ -375,8 +375,8 @@ importers:
   packages/blac-react:
     dependencies:
       '@dirtytalk/structural':
-        specifier: ^0.2.0
-        version: 0.2.0(react@19.2.8)
+        specifier: ^0.3.0
+        version: 0.3.0(react@19.2.8)
     devDependencies:
       '@babel/core':
         specifier: ^8.0.1
@@ -978,11 +978,11 @@ packages:
     resolution: {integrity: sha512-kzyuwOAQnXJNLS9PSyrk0CWk35nWJW/zl/6KvnTBMFK65gm7U1/Z5BqjxeapjZCIhQcM/DsrEmcbRwDyXyXK4A==}
     engines: {node: '>=14'}
 
-  '@dirtytalk/engine@0.3.0':
-    resolution: {integrity: sha512-CYF6/4QB5M+8F6o/slfB05zBTx20dwzJ9Qz4prgl5EzGRsL06UMRViuXFzXbjwF66WSio9r0A66R/a4v5IBShw==}
+  '@dirtytalk/engine@0.3.1':
+    resolution: {integrity: sha512-MZsthaeQsNRbApciGDpXmTiMUB3QUND55jKULDW5mI/++pe03TnUl1VbjznmZsZEFtCqwYWkE4okQOAH2fNbwg==}
 
-  '@dirtytalk/structural@0.2.0':
-    resolution: {integrity: sha512-6C6mBP5NGLwMrPwQwHn9SvKHujsLTcEv2XDpOV3KgUtjnzei8BVMabWTtXolPqzKIUOMMwGbsCZ9Eph09KVmmg==}
+  '@dirtytalk/structural@0.3.0':
+    resolution: {integrity: sha512-wLaHiJd17OTlUhzjhqiPZwmG0fyJz9IW/L8tOaNIIzpi/12IMlNXxslATRSvDXraccpEnfIv8qx7MHYtQqBfgQ==}
     peerDependencies:
       react: '>=18'
     peerDependenciesMeta:
@@ -6118,11 +6118,11 @@ snapshots:
 
   '@ctrl/tinycolor@4.2.0': {}
 
-  '@dirtytalk/engine@0.3.0': {}
+  '@dirtytalk/engine@0.3.1': {}
 
-  '@dirtytalk/structural@0.2.0(react@19.2.8)':
+  '@dirtytalk/structural@0.3.0(react@19.2.8)':
     dependencies:
-      '@dirtytalk/engine': 0.3.0
+      '@dirtytalk/engine': 0.3.1
     optionalDependencies:
       react: 19.2.8
 
