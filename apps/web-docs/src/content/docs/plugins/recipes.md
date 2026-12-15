@@ -24,10 +24,7 @@ several recipes together:
 - **Sinks last.** Send-to-server plugins (Sentry, audit log) should be
   installed after any transforming or filtering plugins so they see the final
   view of the state.
-- **Hook throws are not caught.** If `onStateChange` throws, the exception
-  propagates synchronously out of the flush and the remaining plugins in the
-  chain are skipped. Guard any I/O inside a `try/catch` in your hooks rather
-  than letting errors bubble.
+- **Handle failures at the source.** BlaC catches synchronous exceptions in `onStateChange`, logs them and continues to the next plugin. Handle rejected promises in the plugin itself. A throwing `onInstall` rolls back installation and propagates the error to the caller.
 
 ---
 
