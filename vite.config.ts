@@ -1,10 +1,12 @@
 import { defineConfig } from 'vite-plus';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import devtoolsUI from './packages/devtools-ui/vite.config';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  define: devtoolsUI.define,
   resolve: {
     alias: {
       '@blac/core/testing': path.resolve(
