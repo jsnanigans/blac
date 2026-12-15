@@ -107,6 +107,13 @@ describe('web storage persist plugin', () => {
     });
   });
 
+  it('ignores legacy and malformed envelopes instead of hydrating undefined', () => {
+    storage.setItem('p:counter', JSON.stringify({ state: { count: 11 } }));
+    const { counter, plugin } = setup();
+    expect(counter.state).toEqual({ count: 0 });
+    expect(plugin.getStatus(counter)?.hydratedFromStorage).toBe(false);
+  });
+
   it('keeps initial state when nothing is stored', () => {
     const { counter } = setup();
 
@@ -123,6 +130,34 @@ describe('web storage persist plugin', () => {
     vi.advanceTimersByTime(100);
 
     expect(JSON.parse(stored() ?? 'null').payload).toEqual({ count: 3 });
+  });
+
+  it.each(['clearRecord', 'clearAll'] as const)(
+    'does not restore cleared data after %s',
+    async (method) => {
+      const { counter, plugin } = setup(100);
+      counter.set(4);
+      await flush();
+      if (method === 'clearRecord') await plugin.clearRecord('counter');
+      else await plugin.clearAll();
+      plugin.flush();
+      vi.advanceTimersByTime(100);
+      expect(stored()).toBeNull();
+
+      counter.set(5);
+      await flush();
+      plugin.flush();
+      expect(JSON.parse(stored() ?? 'null').payload.count).toBe(5);
+    },
+  );
+
+  it('only cancels writes for the requested key', async () => {
+    const { counter, plugin } = setup(100);
+    counter.set(4);
+    await flush();
+    await plugin.clearRecord('other');
+    plugin.flush();
+    expect(JSON.parse(stored() ?? 'null').payload.count).toBe(4);
   });
 
   it('flush() writes pending state immediately and only once', async () => {

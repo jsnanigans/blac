@@ -19,6 +19,16 @@ import type {
 
 type InternalDefinition = PersistRegistration<any, any, any>;
 
+function isPersistedRecord(value: unknown): value is PersistedRecord {
+  if (!value || typeof value !== 'object') return false;
+  const record = value as Partial<PersistedRecord>;
+  return (
+    typeof record.id === 'string' &&
+    typeof record.savedAt === 'number' &&
+    record.payload !== undefined
+  );
+}
+
 interface PendingWrite {
   timer: ReturnType<typeof setTimeout>;
   write: () => void;
@@ -102,11 +112,23 @@ export class IndexedDbPersistPluginImpl implements IndexedDbPersistPlugin {
     }
   }
 
+  private cancelPending(key?: string): void {
+    for (const [instance, { timer }] of this.pendingWrites) {
+      const runtime = this.runtimes.get(instance);
+      if (key !== undefined && runtime?.key !== key) continue;
+      clearTimeout(timer);
+      this.pendingWrites.delete(instance);
+      if (runtime) runtime.pendingPaths = null;
+    }
+  }
+
   async clearRecord(key: string): Promise<void> {
+    this.cancelPending(key);
     await this.adapter.delete(key);
   }
 
   async clearAll(): Promise<void> {
+    this.cancelPending();
     await this.adapter.clear();
   }
 
@@ -130,10 +152,7 @@ export class IndexedDbPersistPluginImpl implements IndexedDbPersistPlugin {
 
   onUninstall(): void {
     globalThis.removeEventListener?.('pagehide', this.onPageHide);
-    for (const { timer } of this.pendingWrites.values()) {
-      clearTimeout(timer);
-    }
-    this.pendingWrites.clear();
+    this.cancelPending();
     this.listeners.clear();
   }
 
@@ -317,7 +336,7 @@ export class IndexedDbPersistPluginImpl implements IndexedDbPersistPlugin {
         return;
       }
 
-      if (!record) {
+      if (!isPersistedRecord(record)) {
         context.finishHydration(instance);
         this.updateStatus(instance, {
           key: runtime.key,
