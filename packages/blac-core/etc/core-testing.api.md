@@ -10,11 +10,13 @@ import { StructuralContainerOptions } from '@dirtytalk/structural';
 // @public (undocumented)
 export function blacTestSetup(): void;
 
-// Warning: (ae-forgotten-export) The symbol "StateContainerConstructor" needs to be exported by the entry point testing.d.ts
+// Warning: (ae-forgotten-export) The symbol "StateContainerInstance" needs to be exported by the entry point testing.d.ts
 //
 // @public
 export function clearStubDeps(instance: StateContainerInstance): void;
 
+// Warning: (ae-forgotten-export) The symbol "StateContainerConstructor" needs to be exported by the entry point testing.d.ts
+//
 // @public (undocumented)
 export function createCubitStub<T extends StateContainerConstructor>(
   BlocClass: T,
@@ -74,9 +76,7 @@ export function setStubDeps<B extends StateContainerInstance>(
 export function waitForState<B extends StateContainerInstance>(
   bloc: B,
   predicate: (state: B['state']) => boolean,
-  {
-    timeout,
-  }?: {
+  input?: {
     timeout?: number;
   },
 ): Promise<B['state']>;

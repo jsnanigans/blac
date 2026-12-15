@@ -273,6 +273,7 @@ function setStubDeps<B extends StateContainerInstance>(
   instance: B,
   deps: Partial<B['deps']>,
 ): void;
+function clearStubDeps(instance: StateContainerInstance): void;
 ```
 
 Changes a stub's deps after it was created and fires `onDepsChanged`, for example to simulate a component re-rendering with new props. It writes the same slice as `createCubitStub({ deps })`, and **replaces** it: keys you leave out are dropped and read back as `undefined`, so pass every key you want to keep. Passing an identical slice is a no-op.
@@ -290,7 +291,7 @@ it('reacts when the element changes', () => {
 ```
 
 :::tip
-`createCubitStub` is the only place `deps` enter the testing API. The registry helpers (`withBlocState`, `withBlocMethod`, `registerOverride`, `overrideEnsure`) take an optional trailing `args` argument — it both keys the instance and seeds `init(args)` — but none of them accept `deps`. For a deps-wired instance, build it with `createCubitStub({ args, deps })` and inject it with `registerOverride`. See [Inputs](/docs/guide/inputs) for the `args`/`deps` model.
+The registry helpers (`withBlocState`, `withBlocMethod`, `registerOverride`, `overrideEnsure`) take an optional trailing `args` argument — it both keys the instance and seeds `init(args)` — but none of them accept `deps`. For a deps-wired instance, build it with `createCubitStub({ args, deps })` and inject it with `registerOverride`. See [Inputs](/docs/guide/inputs) for the `args`/`deps` model.
 :::
 
 Stubs are commonly paired with `registerOverride` to inject them into the registry for use by dependent code or React components.
