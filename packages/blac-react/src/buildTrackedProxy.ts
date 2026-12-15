@@ -1,6 +1,8 @@
 import { DEP_BRAND, WITH_TRACKED_STATE } from '@blac/core/internal';
+import { raw } from '@dirtytalk/structural';
 
 interface TrackedStateTarget {
+  state: unknown;
   [WITH_TRACKED_STATE]<R>(
     tracked: unknown,
     fn: () => R,
@@ -61,9 +63,12 @@ class BlocHandler implements ProxyHandler<object> {
     if (getter !== undefined) {
       const tracked = this.trackedStateRef.current;
       // `[WITH_TRACKED_STATE]` invokes the getter with `this` = the real
-      // instance, so no per-read thunk is needed.
+      // instance, so no per-read thunk is needed. Guard against stale snapshots
+      // from abandoned or suspended renders shadowing live container state.
       return this.wrapDepHandle(
-        tracked == null || !this.tracksState
+        tracked == null ||
+          !this.tracksState ||
+          !Object.is(raw(tracked), raw((target as TrackedStateTarget).state))
           ? getter.call(target)
           : (target as TrackedStateTarget)[WITH_TRACKED_STATE](
               tracked,

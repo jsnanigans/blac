@@ -35,15 +35,39 @@ function flush(): void {
   const queue = pending;
   pending = null;
   if (queue === null) return;
+  let firstError: unknown;
+  let hasError = false;
+  let extraErrors: unknown[] | undefined;
+
   for (let i = 0; i < queue.length; i += 5) {
     // A disposed instance took its refs with it, and its key may already
     // hold a successor that the same consumer has claimed.
     if ((queue[i + 4] as StateContainer).$blac.disposed) continue;
-    (queue[i] as StateContainerRegistry).release(
-      queue[i + 1] as StateContainerConstructor,
-      queue[i + 2] as string,
-      false,
-      queue[i + 3] as string,
-    );
+    try {
+      (queue[i] as StateContainerRegistry).release(
+        queue[i + 1] as StateContainerConstructor,
+        queue[i + 2] as string,
+        false,
+        queue[i + 3] as string,
+      );
+    } catch (error) {
+      if (!hasError) {
+        firstError = error;
+        hasError = true;
+      } else {
+        extraErrors ??= [];
+        extraErrors.push(error);
+      }
+    }
+  }
+
+  if (hasError) {
+    if (extraErrors !== undefined) {
+      throw new AggregateError(
+        [firstError, ...extraErrors],
+        'Multiple errors occurred during deferred release',
+      );
+    }
+    throw firstError;
   }
 }
