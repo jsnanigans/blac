@@ -1,23 +1,32 @@
 ---
 title: useBloc
-description: The useBloc hook connects a React component to a state container, returning the current state, the bloc instance, and a ref.
+description: Read state and call actions from React, choose an instance and control which changes trigger rendering.
 ---
 
 import UseBlocDemo from '../../../components/demos/UseBlocDemo.tsx';
 
-The `useBloc` hook connects a React component to a state container. It acquires (or creates) a bloc instance, subscribes to state changes, and returns the current state, the bloc instance, and an internal ref.
+Use `useBloc` to read state during render and call actions from event handlers.
 
 ## Signature
 
-```ts
-function useBloc<T extends StateContainerConstructor>(
-  BlocClass: T,
-  options?: UseBlocOptions<T>,
-): [
-  state: ExtractState<T>,
-  bloc: InstanceReadonlyState<T>,
-  ref: RefObject<ComponentRef>,
-];
+`useBloc(BlocClass, options?)` returns `[state, bloc]`. Destructure the pair in a component or custom hook.
+
+```ts twoslash
+import { Cubit } from '@blac/core';
+import { useBloc } from '@blac/react';
+class CounterCubit extends Cubit<{ count: number }> {
+  constructor() {
+    super({ count: 0 });
+  }
+  increment() {
+    this.patch({ count: this.state.count + 1 });
+  }
+}
+// ---cut---
+function useCounter() {
+  const [state, counter] = useBloc(CounterCubit);
+  return { count: state.count, increment: () => counter.increment() };
+}
 ```
 
 | Parameter   | Type                                  | Required | Description                                            |
@@ -25,19 +34,10 @@ function useBloc<T extends StateContainerConstructor>(
 | `BlocClass` | `T extends StateContainerConstructor` | yes      | The state-container class to acquire.                  |
 | `options`   | `UseBlocOptions<T>`                   | no       | Optional configuration: see [Options](#options) below. |
 
-**Returns:** a `[state, bloc, ref]` tuple.
-
 | Index | Name    | Description                                                                                                                                                                                                                  |
 | ----- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0     | `state` | Current state. In auto-tracking mode (the default) this is a tracking proxy that records which paths you read so re-renders stay scoped to them. In `select` mode it's the raw state object.                                 |
 | 1     | `bloc`  | A per-consumer proxy for the Cubit instance. Call its methods to drive changes (`bloc.increment()`). Getters read during render auto-track because `this.state` inside the getter is routed through the current state proxy. |
-| 2     | `ref`   | An advanced-use ref object for component-bloc binding. You almost never need it; destructure just the first two values.                                                                                                      |
-
-Typically you destructure just the first two:
-
-```tsx
-const [state, counter] = useBloc(CounterCubit);
-```
 
 ## Tracking modes
 
@@ -69,6 +69,8 @@ There is no `autoTrack` flag — auto-tracking is the default and you opt out wi
 
 ### `args`
 
+**Missing required arguments.** TypeScript allows `useBloc(Editor)` because a `BlocProvider` may supply arguments. If `Editor` declares [`static requiresArgs = true`](/docs/core/configuration#required-arguments), provide `useBloc(Editor, { args: { id } })` or a matching provider. Without either, the hook throws at runtime.
+
 ```ts
 args?: ExtractArgs<T>;
 ```
@@ -96,7 +98,7 @@ const [state] = useBloc(UserCardCubit, { args: { userId } });
 ```
 
 - **Identity:** different `args` values produce different instances. By default identity is the structural hash of all args. Override with `static key` on the class.
-- **Serializable only** — refs, callbacks, and DOM elements must not go in `args` (they'd produce a new instance every render). Put them in the bloc's `Deps` instead — see [Injecting handles (`deps`)](#injecting-handles-deps).
+- **Serializable only.** The default structural key rejects functions. Use `useBlocDeps` for DOM handles and callbacks.
 - **Per-component private instances** — to give each mount its own instance (disposed on unmount), mark the class `isolated`. `args` still seed `init(args)`:
 
 ```tsx
@@ -177,13 +179,7 @@ onUnmount?: (bloc: InstanceType<T>) => void
 
 **Returns:** `void`.
 
-**Behavior.** Called when the component unmounts, _before_ the registry releases its ref — so the bloc is still alive when this runs. Use it to clean up subscriptions or cancel pending work.
-
-```tsx
-const [state] = useBloc(StreamCubit, {
-  onUnmount: (bloc) => bloc.disconnect(),
-});
-```
+The callback runs while the bloc is still alive. Clean up work owned by this consumer. A second component may still need the same stream or request. Put shared cleanup in [`onDeactivate`](/docs/core/cubit#lifecycle-args-and-deps).
 
 ## Injecting handles (`deps`)
 
@@ -205,21 +201,17 @@ class FileUploadCubit extends Cubit<
 
 For handles that need to trigger initialization on arrival (e.g. a canvas ref), implement `onDepsChanged` on the bloc — see [Cubit](/docs/core/cubit). For how `deps` are supplied and merged across consumers, and the full input model, see [Passing Inputs](/docs/guide/inputs).
 
-:::tip[Avoid raw inline callbacks as handles]
-An inline callback (`onComplete={() => …}`) gets a new identity every render, so a bloc that captured it holds a stale closure. Prefer:
-
-1. **Callback inversion (best):** expose state; let the component call its fresh callback from its own `useEffect`.
-2. **Stabilize with `useCallback`** before passing.
-3. **Push via an event** — call a bloc method from an effect.
-   :::
+:::tip[Read the current callback]
+A new callback identity can trigger `onDepsChanged` on every commit. Use `useCallback` when identity matters. Read `this.deps.onComplete` at the time of the event so you pick up the latest committed function.
+:::
 
 ## Identity and keying
 
-When `useBloc` resolves which instance to connect to, it determines effective `args` first and then derives the instance key. This is the canonical precedence order:
+Resolve the instance in three steps.
 
-1. **Own `args` on the `useBloc` call** — `static key(args)` if declared on the class, else the structural hash of `args`
-2. **`<BlocProvider>` context `args`** — same resolution (`static key` or structural hash) applied to inherited `args` when the call site omits `args`
-3. **`'default'`** — singleton fallback when neither call-site `args` nor a `<BlocProvider>` is present
+1. Prefer explicit `args`, then the nearest matching `BlocProvider`. Check `requiresArgs` before computing a key.
+2. Use `static key(args)` when defined. Otherwise derive a structural key from the effective arguments.
+3. Without arguments or a custom key, the shared key is `default`. An isolated mount gets its own identity.
 
 Blocs declare explicit identity via a static property:
 
@@ -248,11 +240,13 @@ See [Passing Inputs](/docs/guide/inputs) for the full decision matrix.
 
 :::caution[Common mistakes]
 
-- **Putting non-serializable values in `args`.** Refs, callbacks, and DOM nodes change identity every render, so a fresh `args` object produces a brand-new instance each time (and `args` must be JSON-serializable). Use the bloc's `Deps` for handles — see [Injecting handles (`deps`)](#injecting-handles-deps).
+- **Putting callbacks in `args`.** Structural keying rejects functions. Pass live handles through [`useBlocDeps`](#injecting-handles-deps).
 - **Expecting an `autoTrack`, `autoInstance`, or `instanceId` option.** None of these exist. Opt out of tracking with `select`; get per-mount instances with `@blac({ isolated: true })`.
   :::
 
 ## Lifecycle
+
+See the [shared lifecycle diagram](/docs/guide/mental-model#the-full-lifecycle-mount-to-unmount) for abandoned renders and deferred release.
 
 1. **Render** resolves the instance using explicit args or the nearest matching provider. A new instance runs `init(args)` once before the first snapshot. A render can be discarded before it owns the instance.
 2. **Commit** acquires a reference in a layout effect. The first owner activates the instance. The hook calls `onMount(bloc)` and commits the tracked paths or selection.

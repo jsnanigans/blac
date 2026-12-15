@@ -90,7 +90,7 @@ watch(AppCubit, (app) => {
 
 ## Managing lifecycle with acquire and release
 
-In React, `useBloc` owns the `acquire`/`release` pair for you. Outside React you call them directly. Every `acquire` increments the ref count; the matching `release` decrements it. At ref count zero the instance is disposed.
+React [claims a reference at commit](/docs/guide/mental-model#the-full-lifecycle-mount-to-unmount). Outside React, `acquire` takes a reference immediately. Pair it with `release`. When the last owner leaves, dependents and `keepAlive` can still retain the instance.
 
 ```ts twoslash
 import { acquire, release, Cubit } from '@blac/core';

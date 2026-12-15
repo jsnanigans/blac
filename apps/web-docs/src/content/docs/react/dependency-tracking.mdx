@@ -18,23 +18,7 @@ Auto-tracking, dependency tracking, and "proxy tracking" all name the same mecha
 
 The `state` value returned by `useBloc` is a `Proxy` that records every property your component reads during render. The recorded set becomes the component's re-render scope.
 
-### Signature
-
-```ts
-// useBloc with no `select` option — auto-tracking is active
-function useBloc<T extends StateContainerConstructor>(
-  BlocClass: T,
-  options?: Omit<UseBlocOptions<T>, 'select'>,
-): [
-  state: ExtractState<T>,
-  bloc: InstanceReadonlyState<T>,
-  ref: RefObject<ComponentRef>,
-];
-```
-
-**Returns:** `[state, bloc, ref]` where `state` is a tracking Proxy and `bloc` is a per-consumer proxy for the instance. Any property accessed through `state` during render is recorded as a dependency. Getters read through `bloc` during render also record their underlying `this.state` reads. The component re-renders only when a recorded path changes.
-
-**Behavior.**
+[`useBloc`](/docs/react/use-bloc#signature) returns `[state, bloc]`. Reading `state.avatarUrl` directly and reading it through a getter on `bloc` both register the same dependency.
 
 1. During render, the Proxy records each property access as a **path** (`state.avatarUrl` → `avatarUrl`).
 2. After the render commits, BlaC registers that path set with the container as this consumer's interest.

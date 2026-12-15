@@ -5,7 +5,7 @@ description: BlaC's registry is a module-level singleton — on a server, give e
 
 BlaC's registry is a module-level singleton. In the browser that is exactly what you want: every `useBloc` call across your app resolves the same `(class, key)` to the same instance, so state is shared with no providers. On a server, that same singleton is a problem — one process handles many requests, and a shared registry means **one user's bloc state can bleed into another user's request**.
 
-This page names that hazard plainly and shows the fix that already ships: swapping the active registry per request via `setRegistry` / `getRegistry`, so each request gets its own isolated set of bloc instances.
+Give each request its own `StateContainerRegistry` and pass it through `RegistryProvider`. This keeps concurrent React renders separate without swapping global state.
 
 ## The problem: cross-request state leakage
 
@@ -37,41 +37,7 @@ This is not a re-render bug or a hydration mismatch. It is a correctness and **s
 
 ## The fix: a registry per request
 
-`@blac/core` exposes the registry as a swappable slot, not a hard-coded global. Three exports do the work:
-
-```ts twoslash
-import {
-  StateContainerRegistry,
-  getRegistry,
-  setRegistry,
-  globalRegistry,
-} from '@blac/core';
-
-// Construct a fresh, empty registry — its own instance map, no shared state.
-const requestRegistry = new StateContainerRegistry();
-
-// Make it the active registry. Every acquire/ensure/release/watch now uses it.
-setRegistry(requestRegistry);
-
-// Read the active registry (defaults to globalRegistry until you swap it).
-const active: StateContainerRegistry = getRegistry();
-
-// Restore the process-wide default when the request is done.
-setRegistry(globalRegistry);
-```
-
-| Export                   | What it is                                                                                             | Role in SSR                                                     |
-| ------------------------ | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| `StateContainerRegistry` | The registry **class**. `new StateContainerRegistry()` is an empty registry with its own instance map. | Construct one per request.                                      |
-| `setRegistry(registry)`  | Sets the module-level active registry.                                                                 | Point the active slot at the request's registry.                |
-| `getRegistry()`          | Returns the current active registry (initially `globalRegistry`).                                      | Read it back if you need to operate on the active one directly. |
-| `globalRegistry`         | The default singleton, used until `setRegistry` is called.                                             | The value you restore the slot to after a request.              |
-
-A fresh `StateContainerRegistry` starts empty: no registered types, no instances, no refs. Bloc classes are not pre-registered against a registry — the first `acquire`/`ensure` of a class against whichever registry is active registers and creates the instance there. So once `setRegistry(requestRegistry)` runs, the very first `acquire(SessionCubit)` in that request creates a brand-new `SessionCubit` **inside `requestRegistry`**, isolated from every other request.
-
-:::note[There is no `registry.dispose()`]
-A `StateContainerRegistry` has no whole-registry teardown method. To dispose the blocs inside one, call `registry.clearAll()` (disposes and removes every instance it holds, ignoring ref counts and `keepAlive`). If you simply drop all references to a per-request registry instead, it — and the blocs it holds — become eligible for garbage collection along with the request. Verify the surface in [Instance Management](/docs/core/instance-management).
-:::
+Create a registry when a request starts. Call `registry.destroy()` when the request has finished using it. For streaming responses wait until the stream ends or aborts. Destruction stops registry-owned watches and signals, disposes instances and prevents later acquisition. [`clearAll()`](/docs/core/instance-management#cleanup) leaves the registry available for reuse.
 
 ## The pattern: scope the render with `RegistryProvider`
 
@@ -95,7 +61,7 @@ async function handleRequest(req: Request): Promise<Response> {
       headers: { 'content-type': 'text/html' },
     });
   } finally {
-    registry.clearAll();
+    registry.destroy();
   }
 }
 ```
@@ -103,7 +69,7 @@ async function handleRequest(req: Request): Promise<Response> {
 Because the registry travels through context rather than a module variable, two requests rendering concurrently in the same process each resolve their own instances — no `AsyncLocalStorage` bridge, no restore step, nothing to race.
 
 :::note[Code outside the React tree]
-`RegistryProvider` covers `useBloc`, including the blocs it resolves through `depend()`. Direct `@blac/core` calls (`acquire`, `ensure`, `watch`) always resolve through the module-level slot, never the provider; inside a component, `useRegistry()` returns the provider's registry. Server code that touches blocs _outside_ the render must either take the registry explicitly or scope the slot with `setRegistry` around a synchronous section.
+`RegistryProvider` covers `useBloc` and its `depend()` graph. Standalone `acquire` and `ensure` use the module registry. Inside React, `useRegistry()` returns the provider’s registry. Pass that registry explicitly to [`watch`](/docs/core/watch#watch-in-a-scoped-registry) and [signals](/docs/core/signals) when crossing the React boundary.
 :::
 
 ## Client hydration uses the global registry

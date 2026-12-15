@@ -275,21 +275,19 @@ These all manifest the same way in the Profiler: a component re-renders on a cha
 
 ## Pattern: Lifecycle hooks instead of useEffect
 
-Use `onMount` and `onUnmount` to run side effects tied to the component lifecycle without writing `useEffect`:
+Use `onMount` and `onUnmount` for work tied to **one view**. For example, count how many panels display a feed.
 
 ```tsx
 function Feed() {
   const [state] = useBloc(FeedCubit, {
-    onMount: (feed) => feed.load('latest'),
-    onUnmount: (feed) => feed.cancelPending(),
+    onMount: () => metrics.panelOpened(),
+    onUnmount: () => metrics.panelClosed(),
   });
-
-  if (state.status === 'loading') return <Spinner />;
   return <ArticleList articles={state.articles} />;
 }
 ```
 
-This keeps the component body clean and avoids the usual `useEffect` dependency-array pitfalls. `onMount` fires after the bloc is acquired; `onUnmount` fires _before_ the registry releases its ref, so the bloc is still alive when it runs.
+If two panels share a feed, closing one should leave the other panel’s request running. Fetch shared data in [`onActivate(signal)`](/docs/core/cubit#lifecycle-args-and-deps) and pass its signal to the request.
 
 ## See also
 
