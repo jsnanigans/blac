@@ -128,6 +128,10 @@ const unsub = persist.subscribe((event) => {
 
 ## Clearing stored data
 
+Clearing a record cancels queued writes for that record. This matters when signing out while a save is waiting to run. Stop producers first, await the clear operation, then check that reopening the account starts from the intended state. Later changes can schedule new writes.
+
+If a stored record is malformed, the persistence plugin finishes hydration with `hydratedFromStorage: false` and leaves the current state intact. Validate application-specific state when migrating schemas.
+
 ```ts
 await persist.clearRecord('cart'); // clear one record
 await persist.clearAll(); // clear everything
