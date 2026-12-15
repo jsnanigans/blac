@@ -18,12 +18,14 @@ Observe one or more blocs outside React and run a callback on every state change
 function watch<T extends StateContainerConstructor>(
   bloc: T | BlocRef<T>,
   callback: (bloc: InstanceType<T>) => void | typeof watch.STOP,
+  options?: { create?: boolean; signal?: AbortSignal },
 ): () => void;
 
 // Multiple blocs
 function watch<T extends readonly BlocInput[]>(
   blocs: T,
   callback: (blocs: ExtractInstances<T>) => void | typeof watch.STOP,
+  options?: { create?: boolean; signal?: AbortSignal },
 ): () => void;
 ```
 
@@ -34,7 +36,9 @@ function watch<T extends readonly BlocInput[]>(
 
 **Returns:** a `stop()` function. Calling it unsubscribes and is idempotent — calling it more than once is safe.
 
-**Behavior.** `watch` resolves each input from the registry via `ensure` — creating the instance if it does not exist yet. It does **not** hold a ref: `watch` will not keep an otherwise-unused bloc alive, and a bloc it created can be disposed if nothing else references it. Subscriptions are coalesced per microtask flush — several synchronous mutations produce a single callback run — so callbacks land asynchronously after `emit()`. The callback fires **once immediately** on setup with the current state, then again after every subsequent change.
+By default `watch` creates each missing instance and holds a reference until you call `stop()`, return `watch.STOP`, or abort the supplied signal. The first owner activates the instance. Use `{ create: false }` for passive observation. This leaves missing instances alone and takes no reference. If an input is missing, start a new watch once it exists.
+
+The first callback runs immediately when all inputs exist. Later calls run after `emit()` in a microtask. Several synchronous mutations of the same bloc coalesce into one notification.
 
 ```ts twoslash
 import { watch } from '@blac/core';
@@ -214,7 +218,7 @@ Differences from the manual bridge:
 
 - **Activation, not construction.** The watch lives while the container has owners and is recreated on reactivation (relevant for `keepAlive` containers).
 - **Immediate first call.** `watch` calls back once with the current instance, then on every change. Ignore the first call if only changes matter.
-- **No ref held.** `watch` does not keep the watched container alive.
+- **Ownership.** The activation signal stops the watch and releases its reference on deactivation or disposal.
 
 ## Watching multiple blocs
 
@@ -246,13 +250,13 @@ const stop = watch([UserCubit, SettingsCubit] as const, ([user, settings]) => {
 
 ## When to use watch
 
-| Scenario                                             | Use                                         |
-| ---------------------------------------------------- | ------------------------------------------- |
-| A React component needs state                        | [`useBloc`](/docs/react/use-bloc)           |
-| Non-React side effects (logging, analytics, syncing) | `watch`                                     |
-| Bridging a bloc to imperative / non-React UI         | `watch`                                     |
-| Test assertions on state over time                   | `watch`                                     |
-| You need selective, path-scoped observation          | `container.consume(cb)` + `setPaths`        |
+| Scenario                                             | Use                                  |
+| ---------------------------------------------------- | ------------------------------------ |
+| A React component needs state                        | [`useBloc`](/docs/react/use-bloc)    |
+| Non-React side effects (logging, analytics, syncing) | `watch`                              |
+| Bridging a bloc to imperative / non-React UI         | `watch`                              |
+| Test assertions on state over time                   | `watch`                              |
+| You need selective, path-scoped observation          | `container.consume(cb)` + `setPaths` |
 
 ## Examples
 

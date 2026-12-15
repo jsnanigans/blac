@@ -90,9 +90,26 @@ suggestions = resource(
 
 While `enabled` returns `false`, `load()`, `reload()`, `auto` and `invalidate` do nothing and the slot keeps its state. It is checked on each of those calls, so a flag that turns on takes effect on the next one.
 
+## Tasks without a state slot
+
+`latestTask` wraps an existing asynchronous method. A new call aborts the previous signal. Only the current result reaches the synchronous commit callback, even when the underlying operation ignores cancellation.
+
+```ts
+import { latestTask } from '@blac/async';
+
+// Inside a cubit
+search = latestTask(
+  this,
+  (signal, query: string) => api.search(query, { signal }),
+  (rows) => this.patch({ rows }),
+);
+```
+
+Call `search.cancel()` to cancel explicitly. Disposal also aborts the task. An active failure rejects the returned promise. Keep state changes after an await in the commit callback. Cancellation cannot reverse a write already accepted by a server.
+
 ## Mutation
 
-`mutation(this, key, fn, options)` returns an async function that writes `loading`, `success` or `error` to its own slot. It resolves to the settled `AsyncState`, the same value the slot holds. Failures land in the slot and the global `onError`; they do not throw.
+`mutation(this, key, fn, options)` returns an async function that writes `loading`, `success` or `error` to its own slot. Each call resolves to its own `AsyncState`. The latest call owns the slot and notifications. Earlier successful writes can still invalidate resources. With `exclusive: true`, calls during a pending mutation share its promise and the first input wins. Use this for duplicate submits of the same action.
 
 ```ts
 rename = mutation(
@@ -173,7 +190,9 @@ State is plain, so seed it with the constructors `idle()`, `loading()`, `success
 const cubit = withBlocState(ProfileCubit, { profile: success(profile) });
 ```
 
-Use `resetAsyncConfig()` in `afterEach` when a test calls `configureAsync`.
+Resources, mutations and latest tasks register their work with the owning registry. For independent background work, return or handle `trackTask(this, promise)`. The returned promise preserves the result or rejection.
+
+After stopping producers, await `settleTasks(registry)` before deleting storage or destroying the registry. This drains registered promises and tracked follow-up work. It does not resolve deferred requests, wait for arbitrary timers or replace error handling. Use `resetAsyncConfig()` in `afterEach` when a test calls `configureAsync`.
 
 ## See also
 

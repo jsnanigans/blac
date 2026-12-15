@@ -11,6 +11,7 @@ export const DOCS_NAV: NavSection[] = [
       'guide/introduction',
       'guide/philosophy',
       'guide/getting-started',
+      'guide/migrating-from-v1',
       'guide/concepts',
       'guide/inputs',
       'guide/tutorial',

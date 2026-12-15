@@ -134,7 +134,6 @@ class UserCardCubit extends Cubit<UserCardState, { userId: string }> {
 }
 
 function UserCard({ userId }: { userId: string }) {
-  // args is required and type-checked when Args != void
   const [state, cubit] = useBloc(UserCardCubit, { args: { userId } });
   return <div>{state.user?.name}</div>;
 }
@@ -142,15 +141,10 @@ function UserCard({ userId }: { userId: string }) {
 
 **Key properties:**
 
-- **Required when declared** — omitting `args` or passing the wrong shape is a type error.
-- **Drives identity** — different `args` ⇒ different instance. Same `args` ⇒ same instance (dev-warn if args mismatch on same-keyed second call).
-- **Serializable only** — non-serializable values (refs, callbacks) belong in the `deps` lane (below).
-- **Per-component private instances** — embed a per-mount unique ID inside `args` (using React's `useId()`) to give each mount its own instance, disposed on unmount:
-
-```tsx
-const id = useId();
-const [state, cubit] = useBloc(FormCubit, { args: { ...options, _id: id } });
-```
+- **Typed inputs** come from the hook or a matching `BlocProvider`. Use `static requiresArgs = true` to catch a missing value at runtime.
+- **Identity** comes from the resolved key. An existing instance keeps its original initialization values.
+- **Serialization** requires data such as IDs in `args`. Put callbacks and refs in `deps`.
+- **Per-mount instances** use `static isolated = true`.
 
 ### `deps`: Non-Serializable Refs and Callbacks
 
@@ -260,27 +254,18 @@ const [state] = useBloc(CounterCubit, {
 
 | Option      | Type                         | Description                                                                      |
 | ----------- | ---------------------------- | -------------------------------------------------------------------------------- |
-| `args`      | `Args` type                  | Required when bloc declares `Args != void`; forbidden when `void`                |
+| `args`      | `Args` type                  | Optional with typed args, forbidden when `void`                                  |
 | `select`    | `(state, bloc) => unknown[]` | Manual dependency selector (renamed from `dependencies`); disables auto-tracking |
 | `onMount`   | `(bloc) => void`             | Called when component mounts                                                     |
 | `onUnmount` | `(bloc) => void`             | Called when component unmounts                                                   |
 
-> Auto-tracking is always on when `select` is omitted — it is **not** a configurable option. `deps`, `autoInstance`, and `instanceId` are not `useBloc` options: wire deps with `useBlocDeps(bloc, slice)`; for per-mount private instances, embed a stable unique ID in `args` (e.g. `{ args: { _id: useId() } }`).
+> Omit `select` to use automatic tracking. Supply live values with `useBlocDeps(bloc, slice)`.
 
 ### Identity and Keying
 
-Instance identity is resolved in precedence order:
+An explicit `useBloc(Type, { args })` takes precedence over the nearest matching `BlocProvider`. The provider supplies args. It creates no instance of its own.
 
-1. **`<BlocProvider>` context id** — inherited from an ancestor provider
-2. **`static key(args)` → structural hash of `args`** — default when the bloc declares `Args` (`static key` wins if defined; otherwise a stable hash of all `args`)
-3. **`'default'`** — singleton fallback
-
-For a per-mount private instance, embed a stable unique ID inside `args` so each mount hashes to a distinct key:
-
-```tsx
-const id = useId();
-useBloc(FormCubit, { args: { ...options, _id: id } });
-```
+The concrete class's own `static key(args)` takes precedence over the structural hash of the args. With neither a custom key nor args, BlaC uses `'default'`. A class with `static requiresArgs = true` reports a missing value before calling its key function.
 
 Blocs declare explicit identity via a static class property:
 
@@ -296,23 +281,11 @@ class DocumentCubit extends Cubit<
 
 ### Instance Sharing and Lifecycle
 
-By default, all components using `useBloc(MyBloc)` with the same identity share one instance. For per-component private instances, embed a unique ID in `args` so each mount derives a distinct key:
-
-```tsx
-// All users with userId=123 share one instance
-useBloc(UserCardCubit, { args: { userId: 123 } });
-
-// Each component mount gets its own instance, disposed on unmount
-const id = useId();
-useBloc(FormCubit, { args: { ...options, _id: id } });
-
-// Explicit stable key (escape hatch for non-derivable identity)
-useBloc(EditorCubit, { args: { _id: 'editor-1' } });
-```
+Consumers in the same registry share an instance for the same class and key. To give each hook mount a private instance, set `static isolated = true` on the class. Imperative lookups still resolve by class and key.
 
 ### Activation: `onActivate` / `onDeactivate`
 
-`init(args)` stays the place to seed synchronous state — it is not deprecated and keeps working exactly as above. For side effects (fetch, subscribe, start a timer), use `onActivate(signal: AbortSignal)` instead: it fires on the instance's 0→1 ownership transition — i.e. only once something actually owns the instance — and gives you an `AbortSignal` that's aborted when the matching `onDeactivate()` fires on the 1→0 transition.
+Seed synchronous state in `init(args)`. Use `onActivate(signal)` for work that should start with the first owner. Calling `ensure` alone leaves a new instance inactive. When the last owner leaves, the activation signal aborts. A surviving `keepAlive` instance runs `onDeactivate()`. A regular instance goes straight to disposal.
 
 ```ts
 class UserCardCubit extends Cubit<UserCardState, { userId: string }> {
@@ -328,14 +301,14 @@ class UserCardCubit extends Cubit<UserCardState, { userId: string }> {
 }
 ```
 
-> **Ordering with `useBlocDeps`:** `onActivate` fires in a layout effect, before the first `useBlocDeps` slice is applied. A bloc reading `this.deps.x` inside `onActivate` sees `undefined` on first activation — this matches today's `init()` timing, so it isn't a regression, but it means `onActivate` is the wrong hook for deps-driven work. Use `onDepsChanged` for that instead.
+> **Ordering with `useBlocDeps`** — The slice arrives in a layout effect after the hook claims its instance. Use `onDepsChanged` for work that requires these values. The first render, `init` and initial activation can run before the slice arrives.
 
 ### Breaking Changes (v2)
 
 - **`dependencies` option renamed to `select`** — avoids confusion with the `deps` (non-serializable handles) lane.
-- **`autoTrack`, `autoInstance`, `instanceId`, and `deps` are no longer `useBloc` options** — auto-tracking is always on (opt out per-consumer with `select`); per-mount private instances embed a unique ID in `args`; deps are wired with `useBlocDeps(bloc, slice)`.
+- **Hook options** no longer include `autoTrack`, `autoInstance`, `instanceId` or `deps`. Use `select` for manual tracking, `static isolated = true` for private mounts and `useBlocDeps` for live values.
 - **Zero-arg constructor + `init(args)` lifecycle** — all blocs now use `new Type()` with no constructor args. Blocs that declare `Args` receive them via `init(args)` called by the framework before the first state snapshot.
-- **`args` is required when declared, forbidden when void** — enforced by the type system; no runtime guard needed.
+- **Typed args** can come from the hook or a provider. Set `static requiresArgs = true` on classes that require a value. A class with `void` args rejects an explicit value at compile time.
 
 ## Testing
 

@@ -276,7 +276,7 @@ A Cubit instance moves through a fixed sequence, and the input hooks slot into s
 2. **`init(args)`** — called **once**, synchronously, after construction and before any consumer reads the first snapshot. This is where args-derived setup belongs.
 3. **`onDepsChanged(next, prev)`** — called whenever the merged per-consumer `deps` view changes (and once more on dispose, with everything cleared).
 4. **Mutations** — `emit` / `update` / `patch` run as your methods are called.
-5. **Dispose** — when the last consumer releases the instance (unless `keepAlive`); fires the `dispose` system event.
+5. **Dispose** — a regular instance is disposed when the last owner releases it. A `keepAlive` instance survives until explicitly cleared.
 
 Steps 2 and 3 are the two input lanes: **args** for serializable identity data, **deps** for live non-serializable handles. The rest of this section covers each.
 
@@ -332,7 +332,9 @@ protected onActivate(signal: AbortSignal): void
 protected onDeactivate(): void
 ```
 
-**Behavior.** `onActivate` fires on the instance's 0→1 ownership transition — the moment something first acquires it — and is the recommended place for side effects (fetch, subscribe, start a timer). It hands you an `AbortSignal` that is aborted when `onDeactivate` fires on the matching 1→0 transition, so cleanup is one line:
+Use `onActivate(signal)` for fetches, subscriptions and timers. It runs when the first owner arrives, for example through `acquire`, `useBloc`, a default `watch`, or a resolved dependency. Calling `ensure` alone leaves a newly created instance inactive.
+
+The signal aborts when the instance deactivates or is disposed. A surviving `keepAlive` instance runs `onDeactivate()` and can activate again. Disposal runs `dispose()` directly. Use `this.$blac.signal` for work that should survive deactivation until disposal.
 
 ```ts twoslash
 import { Cubit } from '@blac/core';
@@ -380,7 +382,7 @@ Called from a field initializer, the handler runs after args and the registry ar
 `init` is **not** deprecated and keeps working exactly as documented above — it's still the right place to seed synchronous state from `args`. Only the recommendation for side effects moves: `onActivate` fires only when something actually owns the instance, so work started there is never wasted on a discarded or SSR-only render.
 
 :::caution[Ordering with `useBlocDeps`]
-In `@blac/react`, `onActivate` fires in a layout effect, before the first `useBlocDeps` slice is applied (which happens in a passive effect). A bloc reading `this.deps.x` inside `onActivate` sees `undefined` on first activation. Use `onDepsChanged` for deps-driven work instead — see [Passing Inputs](/docs/guide/inputs).
+The first `useBlocDeps` slice arrives in a layout effect after `useBloc` claims its instance. Both `init` and the initial activation can run before that slice exists. Start work that needs those values in `onDepsChanged`. See [Passing Inputs](/docs/guide/inputs).
 :::
 
 ### `static key`: explicit identity declaration
@@ -391,7 +393,7 @@ By default, instance identity is the structural hash of all args. Override with 
 static key: (args: Args) => string
 ```
 
-**Behavior.** A function `(args: Args) => string` declared once on the class, not at every call site. When absent, BlaC hashes the full args object. Args not referenced by `key` ride along as config but do **not** fork instances.
+Declare `static key` on each concrete class that needs it. BlaC ignores inherited key functions and otherwise hashes the full args object. Two sets of args with the same key share the instance and its original initialization values.
 
 ```ts twoslash
 import { Cubit } from '@blac/core';

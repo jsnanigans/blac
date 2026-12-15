@@ -168,12 +168,12 @@ if (result.error) {
 }
 ```
 
-### Combining watch with acquire
+### Watching an existing instance
 
-`watch` calls `ensure` internally — it does not take a ref. If you need both a stable subscription **and** a ref (to keep the instance alive while nothing else holds it), `acquire` first, then `watch`:
+By default, `watch` acquires and holds a reference until stopped. Use `{ create: false }` when the dashboard should only observe a service that someone else has already started.
 
 ```ts twoslash
-import { acquire, release, watch, Cubit } from '@blac/core';
+import { watch, Cubit } from '@blac/core';
 
 class MetricsCubit extends Cubit<{ fps: number }> {
   constructor() {
@@ -183,19 +183,14 @@ class MetricsCubit extends Cubit<{ fps: number }> {
 
 declare function updateDashboard(fps: number): void;
 
-// Keep the instance alive + observe changes.
-const metrics = acquire(MetricsCubit);
-
-const stop = watch(MetricsCubit, (m) => {
-  updateDashboard(m.state.fps);
-});
-
-// On teardown — stop watching first, then release the ref.
-function teardown() {
-  stop();
-  release(MetricsCubit);
-}
+const stop = watch(
+  MetricsCubit,
+  (metrics) => updateDashboard(metrics.state.fps),
+  { create: false },
+);
 ```
+
+If no instance exists, the callback stays silent. Start a new watch once the service exists. Call `stop()` when the dashboard closes.
 
 ## Node.js scripts and worker threads
 

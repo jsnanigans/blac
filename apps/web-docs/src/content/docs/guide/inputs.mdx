@@ -177,7 +177,7 @@ Each calling component is one owner: `useBlocDeps` tags its slice internally (wi
 <details>
 <summary>Why an effect, not a render-time call</summary>
 
-Deps must be applied _after_ commit so a freshly mounted `ref.current` is populated and so mid-render mutation never happens. `useBlocDeps` applies in an effect, post-commit; its cleanup runs before the consumer's `useBloc` releases its ref, so the slice is withdrawn while the bloc is still alive.
+`useBlocDeps` applies the slice in a layout effect after the hook claims the instance and before paint. This keeps discarded renders from changing live deps. Cleanup withdraws the slice before the deferred release of the consumer reference.
 
 </details>
 

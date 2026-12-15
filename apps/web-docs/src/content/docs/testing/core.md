@@ -8,6 +8,9 @@ All core testing utilities are imported from `@blac/core/testing`. They work wit
 ```ts
 import {
   blacTestSetup,
+  startTestScope,
+  withTestScope,
+  inspectRegistry,
   createTestRegistry,
   withTestRegistry,
   registerOverride,
@@ -28,7 +31,7 @@ These tools overlap, so start from the question you are answering:
 | Goal                                                         | Helper                                |
 | ------------------------------------------------------------ | ------------------------------------- |
 | Isolate **every** test in a file (the default)               | `blacTestSetup()`                     |
-| Isolate **one block** of code, sync or async                 | `withTestRegistry(fn)`                |
+| Isolate **one block** of code, sync or async                 | `withTestScope(fn)`                   |
 | Use a **real** instance, just with starting state            | `withBlocState(Cubit, state)`         |
 | Replace **one method** on a real instance                    | `withBlocMethod(Cubit, name, impl)`   |
 | Build an instance with state, mocked methods, args, or deps  | `createCubitStub(Cubit, options)`     |
@@ -66,6 +69,31 @@ it('test B — does not see test A state', () => {
 
 This is the recommended default for almost every test file. Use the lower-level helpers below only when you need more control.
 
+### Test scopes and leak diagnostics
+
+`blacTestSetup(options)` owns a fresh scope per test. `withTestScope(fn, options)` closes it on return, throw or promise settlement. `startTestScope(options)` lets a framework choose when to close the scope. Call `dispose()` in a `finally` block.
+
+```ts
+const session = ensure(SessionCubit);
+
+it('restores a module export after the test', async () => {
+  const scope = startTestScope({ keep: [session], checkLeaks: true });
+  try {
+    expect(ensure(SessionCubit)).toBe(session);
+    const counter = ensure(CounterCubit);
+    counter.increment();
+    await flush();
+    expect(counter.state.count).toBe(1);
+  } finally {
+    scope.dispose();
+  }
+});
+```
+
+- `keep` takes inactive, registered instances from the current registry. The same objects are available in the scope. Closing it restores their previous state references and registry. Private fields, mutated objects and external storage need separate resets. Avoid disposing a kept singleton directly.
+- Unmount UI before cleanup. Use `checkLeaks: 'owners'` for apps with service subscriptions that live until disposal. It checks for outstanding acquisitions and excess subscriptions on retained instances after teardown. Use `checkLeaks: true` to also detect subscriptions on owned instances and stubs, and remaining dependents. `inspectRegistry(scope.registry)` shows keys, owner IDs, counts, dependents and overrides. Keys can include application data. Keep detailed diagnostics local.
+- Closing a scope disposes its own instances, including keep-alive instances and stubs built in the scope. The previous registry becomes global again. Nested scopes close in reverse order. Scopes change the global registry, so run those tests serially in each worker.
+
 ### `createTestRegistry()`
 
 Returns a new, empty `StateContainerRegistry`. Use this when you need to create a registry without installing it as the global one.
@@ -80,7 +108,7 @@ const registry = createTestRegistry();
 function withTestRegistry<T>(fn: (registry: StateContainerRegistry) => T): T;
 ```
 
-Runs a callback with a temporary isolated registry, then restores the previous one. Works with both sync and async callbacks. The registry is always restored — even if the callback throws.
+Temporarily installs a registry and restores the previous one on completion. On success, the temporary registry stays alive for the caller to use and eventually destroy. A throw or rejected promise destroys it. Prefer `withTestScope` when the work fits inside the callback.
 
 ```ts
 import { withTestRegistry } from '@blac/core/testing';
@@ -134,7 +162,7 @@ function withBlocState<T extends StateContainerConstructor>(
 ): InstanceType<T>;
 ```
 
-Ensures an instance exists in the registry and seeds its state. Works for any `StateContainer`. For object state, the state is merged via `patch()` so you only need to provide the fields you care about. Returns the instance.
+Ensures an instance exists in the registry and seeds its state. Works for any `StateContainer`. Object seeds replace each supplied field using a shallow patch. A nested object is a complete snapshot. Returns the instance.
 
 ```ts
 blacTestSetup();
@@ -206,12 +234,12 @@ function createCubitStub<T extends StateContainerConstructor>(
 
 Creates a real instance with optional pre-set state and method overrides. Works for any `StateContainer`, not only `Cubit`. The stub is initialized the same way the registry initializes an instance: `init()` runs and per-class `equality` applies. Subscriptions, `emit`, `patch`, and `dispose` all work normally. Only the explicitly overridden methods are replaced.
 
-| Option    | Effect                                                                                                                                            |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `state`   | Seeds starting state. Merged via `patch()` for object state (provide only the fields you care about); replaced via `emit()` for non-object state. |
-| `methods` | Replaces specific methods on the instance. Everything else stays real.                                                                            |
-| `args`    | Passed to `init(args)`. Only allowed when the bloc declares a non-`void` `Args`; omitting it calls `init(undefined)`, as the registry would.      |
-| `deps`    | Pre-wires a [`deps`](/docs/guide/inputs) slice so `onDepsChanged` fires during the test.                                                          |
+| Option    | Effect                                                                                                                                       |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`   | Seeds starting state. Replaces the supplied top-level fields. An array replaces the whole state.                                             |
+| `methods` | Replaces specific methods on the instance. Everything else stays real.                                                                       |
+| `args`    | Passed to `init(args)`. Only allowed when the bloc declares a non-`void` `Args`; omitting it calls `init(undefined)`, as the registry would. |
+| `deps`    | Pre-wires a [`deps`](/docs/guide/inputs) slice so `onDepsChanged` fires during the test.                                                     |
 
 The options apply in source order: `args` runs `init` first, then `state` overrides on top, then `methods` are swapped, then `deps` are wired (which may itself emit via `onDepsChanged`).
 
@@ -308,7 +336,7 @@ function registerOverride<T extends StateContainerConstructor>(
 ): void;
 ```
 
-Injects a specific instance into the registry, replacing any existing one. The previous instance is disposed if it exists. Use this when you need full control over what instance the registry returns for a given class.
+Injects a specific instance into the registry. This replaces any existing instance, disposing it if owned. A live, inactive instance from another registry is borrowed until this registry releases it. Its signals follow it back to its original registry. Use this when you need full control over what instance the registry returns for a given class.
 
 ```ts
 blacTestSetup();
@@ -336,7 +364,7 @@ function overrideEnsure<T extends StateContainerConstructor, R>(
 ): R;
 ```
 
-Scoped override — registers the instance inside a temporary registry, runs the callback, then cleans up. Useful for one-off assertions without affecting other tests.
+Runs the callback in a temporary registry with the supplied override, then disposes temporary instances on return or rejection. The supplied instance goes back to its original registry with its state intact.
 
 ```ts
 it('computes total with shipping', () => {
@@ -380,7 +408,7 @@ function waitForState<B extends StateContainerInstance>(
 ): Promise<B['state']>;
 ```
 
-Resolves with the first state that satisfies `predicate`: the current state if it already does, otherwise the first matching change. Rejects after `timeout` ms (default `1000`). Use it instead of polling with `vi.waitFor(() => expect(cubit.state.status).toBe('success'))` or looping on a `flushPromises` helper: it fails fast and names the state it waited for. Unlike `flushPromises`, a timeout fails the test, so slow tests may need an explicit `timeout`.
+Resolves with the current state if it already satisfies `predicate`, otherwise with the first matching change. It rejects if the container is disposed, the predicate throws or the timeout expires (default 1000 ms). In each case it removes the subscription.
 
 ```ts
 it('finishes loading', async () => {
@@ -489,7 +517,7 @@ The stub is a real `ShippingCubit` instance, so `cart`'s `.shipping.untracked()`
 :::danger[Common mistakes]
 
 - **Overriding a dependency _after_ the dependent bloc has already read it.** `depend()` resolves lazily on each call, but if your dependent bloc cached a value in `init()` from the dependency, register the override _before_ you `ensure` the dependent bloc.
-- **Forgetting that `depend()` uses `ensure` (no ref).** Within a test the registry is isolated, so this rarely bites — but in app code a depended-on bloc can be disposed if nothing holds a ref. See [Bloc Communication](/docs/core/bloc-communication).
+- **Checking only the ref count.** A resolved [dependency](/docs/core/bloc-communication) can keep a target alive without a direct reference. Inspect dependents with `inspectRegistry()` and dispose the caller during teardown.
   :::
 
 ## Testing keyed instances

@@ -298,7 +298,9 @@ The registry is created once per story mount, so state changes made while intera
 
 ## Cleanup
 
-Neither helper changes the global registry: stubs are set up under a temporary registry (like `withTestRegistry`) and the component reads it from a `RegistryProvider`. Nothing needs restoring when Testing Library's `cleanup()` unmounts the tree, even if setup throws.
+The helpers install a temporary registry for setup and restore the previous one before rendering. The component reads its own registry through `RegistryProvider`. Explicit overrides also apply to `static isolated` hooks. Omit the override when testing per-mount identity.
+
+On unmount, a microtask destroys the owned registry, including stubs and keep-alive instances. React StrictMode can remount the same tree during that turn. Await `flush()` after `unmount()` before checking disposal. Failed setup or rendering also closes the registry.
 
 Core helpers called from the test body (`acquire`, `borrow`, `watch`) use the global registry, not the one the component renders into. Use the returned `bloc`, or the registry passed to the `renderWithRegistry` callback, to reach the test instances.
 

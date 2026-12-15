@@ -254,18 +254,15 @@ See [Passing Inputs](/docs/guide/inputs) for the full decision matrix.
 
 ## Lifecycle
 
-1. **Mount:** `acquire(BlocClass)` creates or retrieves the instance, incrementing the ref count
-2. **`init(args)` called** (once, when the instance is first created) before the first state snapshot
-3. **`onActivate(signal)` fires** on the instance's 0→1 ownership transition — i.e. the first time anything acquires it. Fired in a layout effect.
-4. **Subscribe:** the hook registers a consumer on the bloc (`bloc.consume`) and sets its paths using the selected tracking mode (auto-track or `select`)
-5. **`onMount(bloc)` fires** in a mount effect, after the bloc is acquired
-6. **Re-render:** only triggered when a tracked state path or a `select` value changes
-7. **Unmount:** `onUnmount(bloc)` fires (bloc still alive). The ref is released at the end of the same tick, so a component that mounts in the same commit takes the instance over with its state intact. At zero, `onDeactivate()` fires (aborting the `onActivate` signal) and the instance is disposed unless the class is [`keepAlive`](/docs/core/configuration)
+1. **Render** resolves the instance using explicit args or the nearest matching provider. A new instance runs `init(args)` once before the first snapshot. A render can be discarded before it owns the instance.
+2. **Commit** acquires a reference in a layout effect. The first owner activates the instance. The hook calls `onMount(bloc)` and commits the tracked paths or selection.
+3. **Updates** from the bloc trigger a render when a tracked path or selected value changes.
+4. **Unmount** calls `onUnmount(bloc)` while the instance is alive. The deferred release lets a consumer mounting in the same commit take over the instance.
 
-`init` remains the place to seed synchronous state from `args` — it is not deprecated. `onActivate`/`onDeactivate` are for side effects (fetch, subscribe, timers) tied to whether anything currently owns the instance; see [Cubit](/docs/core/cubit#onactivate--ondeactivate) for the full model.
+When the last owner leaves, the activation signal aborts. A surviving [`keepAlive`](/docs/core/configuration) instance runs `onDeactivate()`. A regular instance goes straight to disposal. Calling `ensure()` alone leaves a new instance inactive. See [Cubit](/docs/core/cubit#onactivate--ondeactivate).
 
 :::caution[Ordering with `useBlocDeps`]
-`onActivate` fires in a layout effect, before the first `useBlocDeps` slice is applied (which happens in a passive effect). A bloc reading `this.deps.x` inside `onActivate` sees `undefined` on first activation — this matches today's `init()` timing, so it isn't a regression, but `onActivate` is the wrong hook for deps-driven work. Use `onDepsChanged` instead.
+`useBlocDeps` applies your slice in a layout effect after `useBloc` claims the instance. The first render, `init` and initial activation can all run before the slice arrives. Use `onDepsChanged` for work that requires these values.
 :::
 
 For the registry mechanics behind acquire/release and ref counting, see [Instance Management](/docs/core/instance-management).

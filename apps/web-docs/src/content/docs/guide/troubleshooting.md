@@ -13,12 +13,12 @@ Scan the **Symptom** column for the thing you are seeing, expand the matching de
 
 ### Re-rendering
 
-| Symptom                                       | Likely cause                                                       | Fix                                                                                      |
-| --------------------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| Component never re-renders when state changes | State was read **outside** the render body                         | Read the value during render, not in an effect/callback                                  |
-| Component never re-renders                    | State was **destructured/copied before** the tracked read          | Read leaf properties off the live `state` proxy during render                            |
-| Component never re-renders                    | A `select` selector is present and never returns the changed value | Add the value to the selector array (or remove `select` to auto-track)                   |
-| Component never re-renders                    | State was **mutated in place** instead of replaced                 | Use `emit` / `update` / `patch` so a new reference is published                          |
+| Symptom                                       | Likely cause                                                       | Fix                                                                                           |
+| --------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| Component never re-renders when state changes | State was read **outside** the render body                         | Read the value during render, not in an effect/callback                                       |
+| Component never re-renders                    | State was **destructured/copied before** the tracked read          | Read leaf properties off the live `state` proxy during render                                 |
+| Component never re-renders                    | A `select` selector is present and never returns the changed value | Add the value to the selector array (or remove `select` to auto-track)                        |
+| Component never re-renders                    | State was **mutated in place** instead of replaced                 | Use `emit` / `update` / `patch` so a new reference is published                               |
 | Component re-renders too often                | Reading a coarse path (whole array/object) instead of the leaf     | Read the specific leaf you render; see [dependency tracking](/docs/react/dependency-tracking) |
 
 <details>
@@ -231,7 +231,7 @@ You may see `autoInstance` or an `instanceId` option in old notes or stale comme
 
 | Symptom                                      | Likely cause                                                       | Fix                                                                            |
 | -------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| Instance disposed while still in use         | A `depend()`/`ensure` reference holds no ref count                 | Hold a real ref (a `useBloc` consumer), or mark the source `keepAlive`         |
+| Instance disposed while still in use         | A caller kept an instance returned by `ensure` or `borrow`         | Use `acquire` and `release` for the duration of the work                       |
 | Instance never disposed                      | A ref was acquired without a matching release                      | Pair every `acquire` with a `release` (outside React)                          |
 | State unexpectedly resets                    | Last consumer unmounted → auto-dispose → fresh instance on remount | Mark the class `@blac({ keepAlive: true })` if it should outlive its consumers |
 | State persists when you wanted a clean slate | `keepAlive` is on, so refcount 0 never disposes                    | Drop `keepAlive`, or `release(..., forceDispose)` / `clear` in teardown        |
@@ -239,14 +239,9 @@ You may see `autoInstance` or an `instanceId` option in old notes or stale comme
 <details>
 <summary>"Instance disposed too early / never disposed" — ref counting</summary>
 
-The registry ref-counts instances. Each `useBloc` consumer acquires one ref on mount and releases it on unmount. When the ref count reaches **0**, the instance is auto-disposed (unless it is `keepAlive`), and the dispose **cascades** to `ensure`-created dependencies that now also have zero refs.
+Each mounted `useBloc` consumer holds a reference. A default `watch` also holds one until you stop it. A resolved [dependency](/docs/core/bloc-communication) can keep the target active even with zero direct references.
 
-**Disposed too early.** `depend()` resolves its target via `ensure()`, which takes **no ref**. If nothing else holds the dependency, it can be disposed out from under you. Keep it alive by having a real consumer hold it, or mark the source class `keepAlive`.
-
-```ts
-// inside a bloc — depend() does NOT keep the target alive on its own
-private user = this.depend(UserCubit);
-```
+**Disposed too early.** `ensure` and `borrow` give you access without ownership. Use `acquire` if you need to hold the instance until your work completes. Use `keepAlive` when the state should survive gaps between owners.
 
 ```ts
 // keep a shared, long-lived source alive

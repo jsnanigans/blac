@@ -8,7 +8,7 @@ Real apps are made of several focused blocs — a cart, a shipping calculator, a
 `depend()` is the answer: it lets one [Cubit](/docs/core/cubit) declare a dependency on another and read its state (or call its methods) **without holding a hard reference and without the two classes importing each other's instances**. The dependency is resolved lazily from the [registry](/docs/core/instance-management), so each bloc stays decoupled from how the other is created or keyed.
 
 :::note[Mental model]
-Think of `depend()` as "I need to know about that bloc, but I don't own it." It records an intent ("CartCubit depends on ShippingCubit") and hands you a handle that fetches the live instance on demand — `.untracked()` for a plain read or method call, `.track()` to subscribe the reading component reactively. Ownership and lifetime still flow through the registry's [ref counting](/docs/core/instance-management) — see [Lifecycle: who keeps the dependency alive?](#lifecycle-who-keeps-the-dependency-alive) below for the gotcha this creates.
+Declaring `this.depend(ShippingCubit)` creates a lazy handle. Calling `.untracked()` resolves a live instance and lets the registry keep it alive for the caller. Use `.track()` for reactive reads during a React render. See [dependency lifetimes](#lifecycle-who-keeps-the-dependency-alive).
 :::
 
 ## `depend(Type)`
@@ -22,9 +22,9 @@ protected depend<T extends StateContainerConstructor>(
 ): DepHandle<T>
 ```
 
-| Parameter     | Type                                  | Required | Description                                                                                                                                                                |
-| ------------- | ------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Type`        | `T extends StateContainerConstructor` | yes      | The state-container class to depend on.                                                                                                                                    |
+| Parameter     | Type                                  | Required | Description                                                                                                                                                                     |
+| ------------- | ------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Type`        | `T extends StateContainerConstructor` | yes      | The state-container class to depend on.                                                                                                                                         |
 | `defaultArgs` | `ExtractArgs<T>`                      | no       | The `args` that identify which [keyed instance](/docs/core/instance-management) to resolve when an accessor is called without its own `args`. Defaults to the default instance. |
 
 **Returns:** a [`DepHandle<T>`](#what-track-returns) — a branded handle with two methods:
@@ -38,7 +38,7 @@ Both accept an optional `{ args }` to resolve a specific [keyed instance](/docs/
 A getter on one bloc can read **another bloc's** state (and its getters) and, via `.track()`, the React component reading that getter wakes when _either_ bloc changes — with no `useBloc(Other)`, no selectors, and no provider wiring. Jump to [Auto-tracking with `.track()`](#auto-tracking-with-track) for the whole story.
 :::
 
-**Behavior.** `depend()` records the dependency (the `Type` → `instanceKey` pair is stored on the instance), then returns a handle whose accessors call `this._registry.ensure(Type, key)` on each invocation. Resolution is **lazy per call**, which keeps the surface immune to dep-instance churn — if the depended-on instance is disposed and recreated, the next accessor call simply returns the new one. `.untracked()` does **not** wire a reactive subscription between the two blocs: `this.shipping.untracked().state.rate` is a plain read inside the bloc. Reactivity comes from the consumer — `.track()` inside a tracked getter (a React component's auto-tracking proxy), or an explicit `watch()`. A naive always-on auto-bridge would loop on mutual deps, which is why tracking is opt-in per read.
+Each accessor resolves the key against the current registry. After a forced clear, the next access can return a new instance. Use `.untracked()` for a one-off read or method call. For updates, read via `.track()` in a tracked React render or set up an explicit [watch](/docs/core/watch).
 
 :::caution[`depend()` does not auto-subscribe]
 `depend()` only records the dependency and resolves the instance — it does **not** wire up a reactive subscription between the two blocs. Inside the bloc, `this.shipping.untracked().state.rate` is a plain read; it returns the current value but does not cause `CartCubit` to re-emit when shipping changes.
@@ -77,7 +77,7 @@ class CartCubit extends Cubit<{ items: CartItem[] }> {
 ### How `depend()` works
 
 1. `this.depend(ShippingCubit)` records the dependency (`ShippingCubit` → instance key) and returns a `DepHandle<ShippingCubit>`.
-2. Calling `.untracked()` (or `.track()`) resolves the instance via [`ensure()`](/docs/core/instance-management) from the registry — creating it if it does not exist yet.
+2. Calling `.untracked()` or `.track()` resolves the instance through the registry and creates it if missing.
 3. The dependency is resolved **lazily on every call**, not when you declare it. This keeps `CartCubit` immune to dep-instance churn: if the depended-on instance is disposed and recreated, the next `shipping.untracked()` call simply returns the new one.
 4. When a React component reads `cart.total`, reactivity comes from the render-time tracker. Plain `this.shipping.untracked().state.rate` reads a live (untracked) instance — the component re-renders only if it is also subscribed to `ShippingCubit` via `useBloc`. To opt into automatic cross-bloc subscriptions without a second `useBloc` call, use [`.track()`](#auto-tracking-with-track) on the handle.
 
@@ -147,23 +147,11 @@ class NotificationCubit extends Cubit<NotificationState> {
 
 ## Lifecycle: who keeps the dependency alive?
 
-`depend()` resolves through `ensure()`, and **`ensure()` does not take a reference** — it creates the instance if needed but does not increment the dependency's ref count. This has a concrete consequence worth internalizing:
+A declaration alone leaves the target untouched. The first `.untracked()` call from a live container registers the caller as a dependent of that keyed instance. The same applies to a core `.track()` read outside a tracked React render. The target stays active even if its direct reference count is zero. Disposing the caller releases these dependencies.
 
-> A bloc you `depend()` on is not kept alive _by you_. If nothing else holds a reference to it, the registry may dispose it the moment its own ref count hits zero.
+Inside a tracked React render, `.track()` ties ownership to the component. The component releases a dependency when it stops reading it or unmounts.
 
-In practice this is usually fine, because the depended-on bloc is also mounted somewhere (a component holds a ref via [`useBloc`](/docs/react/use-bloc)). But it is a real gotcha when the dependency is a "pure derived" service that no component renders directly.
-
-There are two clean ways to guarantee a dependency stays alive:
-
-- **`keepAlive`** — mark the dependency class with `@blac({ keepAlive: true })` so the registry never auto-disposes it. See [Configuration](/docs/core/configuration).
-- **The cascade does the right thing on teardown.** When a bloc that _created_ its dependencies (via `ensure`) is itself disposed and reaches zero refs, the registry cascades disposal to those deps if they too have zero refs and are not `keepAlive`. So a `depend()`-only dependency graph tears itself down cleanly without leaking.
-
-<details>
-<summary>Why lazy resolution matters here</summary>
-
-Because the handle re-resolves on every call, a dependency that _was_ disposed out from under you is not a dangling pointer — the next `shipping.untracked()` simply re-creates a fresh instance via `ensure()`. The cost is that any state the old instance held is gone. If that state must survive, use `keepAlive` rather than relying on re-creation.
-
-</details>
+After the final owner goes away, a regular instance is disposed. A [`keepAlive`](/docs/core/configuration) instance deactivates and retains its state. For one-off access without ownership, use [`ensure` or `borrow`](/docs/core/instance-management). Only `ensure` can create the instance.
 
 ## Avoiding cycles and constructor-time reads
 
