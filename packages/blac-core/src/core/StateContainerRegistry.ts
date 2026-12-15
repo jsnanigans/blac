@@ -52,6 +52,73 @@ function pickRef(refs: Map<string, number>): string | undefined {
   return refs.keys().next().value;
 }
 
+// Most entries have just one owner. Promote to a live Map on a second
+// acquisition or inspection, and keep that Map stable for its observers.
+class RegistryEntry implements InstanceEntry {
+  declare argsKey?: string;
+  declare argsMismatchWarned?: boolean;
+  declare dependents?: InstanceEntry['dependents'];
+  declare sweepTimer?: InstanceEntry['sweepTimer'];
+  declare sweepDeadline?: number;
+  #owners: string | Map<string, number> | undefined;
+
+  constructor(
+    readonly instance: InstanceEntry['instance'],
+    readonly key: string,
+    owners?: string | Map<string, number>,
+    readonly args?: unknown,
+  ) {
+    this.#owners = owners;
+  }
+
+  get refs(): Map<string, number> {
+    const owners = this.#owners;
+    if (owners instanceof Map) return owners;
+    const refs = new Map<string, number>();
+    if (owners !== undefined) refs.set(owners, 1);
+    return (this.#owners = refs);
+  }
+
+  set refs(refs: Map<string, number>) {
+    this.#owners = refs;
+  }
+
+  get refCount(): number {
+    const owners = this.#owners;
+    return owners === undefined
+      ? 0
+      : typeof owners === 'string'
+        ? 1
+        : owners.size;
+  }
+
+  addRef(id: string): void {
+    if (this.#owners === undefined) {
+      this.#owners = id;
+      return;
+    }
+    const refs = this.refs;
+    refs.set(id, (refs.get(id) ?? 0) + 1);
+  }
+
+  removeRef(id?: string): string | undefined {
+    const refs = this.#owners;
+    if (refs === undefined) return;
+    if (typeof refs === 'string') {
+      if (id !== undefined && id !== refs) return;
+      this.#owners = undefined;
+      return refs;
+    }
+    id ??= pickRef(refs);
+    if (id === undefined) return;
+    const count = refs.get(id);
+    if (!count) return;
+    if (count === 1) refs.delete(id);
+    else refs.set(id, count - 1);
+    return id;
+  }
+}
+
 const EMPTY_INSTANCES_MAP: ReadonlyMap<string, InstanceEntry> = new Map();
 
 /**
@@ -109,7 +176,7 @@ export type LifecycleListener<E extends LifecycleEvent> = (
 export class StateContainerRegistry {
   private readonly instancesByConstructor = new WeakMap<
     StateContainerConstructor,
-    Map<string, InstanceEntry>
+    Map<string, RegistryEntry>
   >();
 
   private readonly types = new Set<StateContainerConstructor>();
@@ -123,16 +190,10 @@ export class StateContainerRegistry {
     Map<StateContainerConstructor, Set<string>>
   >();
 
-  private readonly _entryByInstance = new WeakMap<
-    StateContainer<any, any, any>,
-    InstanceEntry
-  >();
-
-  /**
-   * Only for `PluginContext.getRefIds`: ids can collide across same-named
-   * classes, so nothing else may rely on it.
-   */
-  private readonly _entryById = new Map<string, InstanceEntry>();
+  // IDs can collide across same-named classes. Preserve displaced entries
+  // by identity so either instance can still be disposed first.
+  private _displaced?: WeakMap<Container, RegistryEntry>;
+  private readonly _entryById = new Map<string, RegistryEntry>();
 
   private readonly listeners = new Map<
     LifecycleEvent,
@@ -171,15 +232,15 @@ export class StateContainerRegistry {
   /** The single dispose decision: no refs, no dependents, not keepAlive. */
   private _isUnowned(
     Type: StateContainerConstructor,
-    entry: InstanceEntry,
+    entry: RegistryEntry,
   ): boolean {
     return this._hasNoOwners(entry) && !isKeepAliveClass(Type);
   }
 
   /** Ignores keepAlive: a keepAlive instance still deactivates. */
-  private _hasNoOwners(entry: InstanceEntry): boolean {
+  private _hasNoOwners(entry: RegistryEntry): boolean {
     return (
-      entry.refs.size === 0 &&
+      entry.refCount === 0 &&
       (entry.dependents === undefined || entry.dependents.size === 0)
     );
   }
@@ -188,7 +249,7 @@ export class StateContainerRegistry {
    * Idempotent, so every acquire/release path calls it. The events fire after
    * the instance's own `onActivate`/`onDeactivate`.
    */
-  private _syncActivation(entry: InstanceEntry): void {
+  private _syncActivation(entry: RegistryEntry): void {
     const transition = entry.instance[SET_ACTIVE](
       !this._hasNoOwners(entry),
       !!this.listeners.get('activated')?.size,
@@ -218,26 +279,41 @@ export class StateContainerRegistry {
    * an instance recreated under the same key, and is a no-op once pruned.
    */
   private _pruneEntry(container: StateContainer<any, any, any>): void {
-    const entry = this._entryByInstance.get(container);
-    if (entry === undefined) return;
-    this._entryByInstance.delete(container);
+    const id = container.$blac.id;
+    let entry = this._entryById.get(id);
+    if (entry?.instance === container) {
+      this._entryById.delete(id);
+    } else {
+      entry = this._displaced?.get(container);
+      if (entry === undefined) return;
+      this._displaced?.delete(container);
+    }
+    if (entry.sweepTimer !== undefined) {
+      clearTimeout(entry.sweepTimer);
+      entry.sweepTimer = undefined;
+    }
     const instances = this.instancesByConstructor.get(
       container.constructor as StateContainerConstructor,
     );
     if (instances?.get(entry.key) === entry) instances.delete(entry.key);
-    const id = container.$blac.id;
-    if (this._entryById.get(id) === entry) this._entryById.delete(id);
   }
 
   /** Dispose and forget; covers an instance whose events go to another registry. */
-  private _disposeEntry(entry: InstanceEntry): void {
-    if (!entry.instance.$blac.disposed) entry.instance.dispose();
+  private _disposeEntry(entry: RegistryEntry): void {
+    if (!entry.instance.$blac.disposed) {
+      entry.instance.dispose();
+      if (entry.instance.$blac.registry === this) return;
+    }
     this._pruneEntry(entry.instance);
   }
 
-  private _indexEntry(entry: InstanceEntry): void {
-    this._entryByInstance.set(entry.instance, entry);
-    this._entryById.set(entry.instance.$blac.id, entry);
+  private _indexEntry(entry: RegistryEntry): void {
+    const id = entry.instance.$blac.id;
+    const previous = this._entryById.get(id);
+    if (previous && previous.instance !== entry.instance) {
+      (this._displaced ??= new WeakMap()).set(previous.instance, previous);
+    }
+    this._entryById.set(id, entry);
   }
 
   /** Disposing here recurses through `disposed`, unwinding dep chains. */
@@ -259,10 +335,10 @@ export class StateContainerRegistry {
 
   private ensureInstancesMap<T extends StateContainerConstructor>(
     Type: T,
-  ): Map<string, InstanceEntry> {
+  ): Map<string, RegistryEntry> {
     let instances = this.instancesByConstructor.get(Type);
     if (!instances) {
-      instances = new Map<string, InstanceEntry>();
+      instances = new Map<string, RegistryEntry>();
       this.instancesByConstructor.set(Type, instances);
     }
     return instances;
@@ -298,7 +374,7 @@ export class StateContainerRegistry {
     ) {
       existingEntry.instance.dispose();
     }
-    const entry: InstanceEntry = { instance, key: instanceKey, refs };
+    const entry = new RegistryEntry(instance, instanceKey, refs);
     instances.set(instanceKey, entry);
     this._indexEntry(entry);
     this.types.add(Type);
@@ -323,10 +399,11 @@ export class StateContainerRegistry {
   private assertRefLimit(
     Type: StateContainerConstructor,
     resolvedKey: string,
-    refCount: number,
+    entry: RegistryEntry,
+    refId: string,
   ): void {
     const limit = getBlacConfig().maxRefsPerInstance;
-    if (limit > 0 && refCount > limit) {
+    if (limit > 0 && entry.refCount + 1 > limit && !entry.refs.has(refId)) {
       throw new Error(
         `${BLAC_ERROR_PREFIX} ${getBlacName(Type)} instance "${resolvedKey}" exceeded the maximum of ${limit} live references. ` +
           `This usually means references are acquired without a matching release ` +
@@ -400,11 +477,8 @@ export class StateContainerRegistry {
       if (countRef) {
         const refId =
           options.refId ?? `${AUTO_REF_PREFIX}${this._autoRefIdCounter++}`;
-        const count = entry.refs.get(refId) ?? 0;
-        if (count === 0) {
-          this.assertRefLimit(Type, resolvedKey, entry.refs.size + 1);
-        }
-        entry.refs.set(refId, count + 1);
+        this.assertRefLimit(Type, resolvedKey, entry, refId);
+        entry.addRef(refId);
         this.emit('refAcquired', entry.instance, refId);
       }
 
@@ -413,7 +487,7 @@ export class StateContainerRegistry {
         this._recordDependentEdge(options.dependent, Type, resolvedKey);
       }
 
-      this._syncActivation(entry);
+      if (countRef || options.dependent) this._syncActivation(entry);
 
       if (entry.sweepTimer !== undefined) {
         if (options.sweepIfUnowned) {
@@ -447,19 +521,15 @@ export class StateContainerRegistry {
       this._releaseEdges(instance);
       throw error;
     }
-    const initialRefs = new Map<string, number>();
-    let initialRefId: string | undefined;
-    if (countRef) {
-      initialRefId =
-        options.refId ?? `${AUTO_REF_PREFIX}${this._autoRefIdCounter++}`;
-      initialRefs.set(initialRefId, 1);
-    }
-    const newEntry: InstanceEntry = {
+    const initialRefId = countRef
+      ? (options.refId ?? `${AUTO_REF_PREFIX}${this._autoRefIdCounter++}`)
+      : undefined;
+    const newEntry = new RegistryEntry(
       instance,
-      key: resolvedKey,
-      refs: initialRefs,
+      resolvedKey,
+      initialRefId,
       args,
-    };
+    );
     if (options.dependent) {
       (newEntry.dependents ??= new Set()).add(options.dependent);
       this._recordDependentEdge(options.dependent, Type, resolvedKey);
@@ -490,18 +560,36 @@ export class StateContainerRegistry {
    */
   private _scheduleSweep(
     Type: StateContainerConstructor,
-    entry: InstanceEntry,
+    entry: RegistryEntry,
   ): void {
-    clearTimeout(entry.sweepTimer);
-    entry.sweepTimer = setTimeout(() => {
+    const delay = getBlacConfig().unownedSweepDelayMs;
+    const deadline = performance.now() + delay;
+    const previous = entry.sweepDeadline;
+    entry.sweepDeadline = deadline;
+    // Many consumers can render the same key before any of them commits.
+    if (entry.sweepTimer !== undefined) {
+      if (previous !== undefined && deadline >= previous) return;
+      clearTimeout(entry.sweepTimer);
+    }
+
+    const sweep = () => {
+      const remaining = (entry.sweepDeadline ?? deadline) - performance.now();
+      if (remaining > 0) {
+        schedule(Math.ceil(remaining));
+        return;
+      }
       entry.sweepTimer = undefined;
       const instances = this.instancesByConstructor.get(Type);
       if (instances?.get(entry.key) !== entry) return;
       if (entry.instance.$blac.disposed) return;
       if (!this._isUnowned(Type, entry)) return;
       this._disposeEntry(entry);
-    }, getBlacConfig().unownedSweepDelayMs);
-    (entry.sweepTimer as { unref?: () => void }).unref?.();
+    };
+    const schedule = (ms: number) => {
+      entry.sweepTimer = setTimeout(sweep, ms);
+      (entry.sweepTimer as { unref?: () => void }).unref?.();
+    };
+    schedule(delay);
   }
 
   /**
@@ -599,15 +687,8 @@ export class StateContainerRegistry {
       return;
     }
 
-    const releasedRefId = refId ?? pickRef(entry.refs);
+    const releasedRefId = entry.removeRef(refId);
     if (releasedRefId === undefined) return;
-    const count = entry.refs.get(releasedRefId) ?? 0;
-    if (count === 0) return;
-    if (count === 1) {
-      entry.refs.delete(releasedRefId);
-    } else {
-      entry.refs.set(releasedRefId, count - 1);
-    }
     this.emit('refReleased', entry.instance, releasedRefId);
 
     // Checked before activation so a disposing entry never also deactivates.
@@ -693,7 +774,9 @@ export class StateContainerRegistry {
     Type: T,
     instanceKey: string = DEFAULT_STRUCTURAL_KEY,
   ): number {
-    return this.getInstancesMap(Type).get(instanceKey)?.refs.size ?? 0;
+    return (
+      this.instancesByConstructor.get(Type)?.get(instanceKey)?.refCount ?? 0
+    );
   }
 
   /**
