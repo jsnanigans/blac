@@ -138,7 +138,7 @@ export function createCubitStub<T extends StateContainerConstructor>(
 
   // Pre-wire deps via the core merge path so onDepsChanged fires in tests.
   if (options?.deps != null) {
-    (instance as any)[APPLY_DEPS](TESTING_DEPS_OWNER, options.deps);
+    setStubDeps(instance, options.deps);
   }
 
   return instance;
