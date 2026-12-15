@@ -1,0 +1,21 @@
+{
+  "extends": "../../packages/blac-react/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../../..",
+    "paths": {
+      "@blac/core": ["../../packages/blac-core/src/index.ts"],
+      "@blac/core/*": ["../../packages/blac-core/src/*"],
+      "@dirtytalk/structural": [
+        "../../../dirtytalk/packages/structural/src/index.ts"
+      ],
+      "@dirtytalk/engine": ["../../../dirtytalk/packages/engine/src/index.ts"]
+    }
+  },
+  "include": [
+    "patch.ts",
+    "../../packages/blac-react/vite.config.ts",
+    "../../packages/blac-react/src",
+    "../../packages/blac-core/src"
+  ]
+}
