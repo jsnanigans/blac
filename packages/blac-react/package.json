@@ -66,9 +66,21 @@
   ],
   "size-limit": [
     {
-      "name": "@blac/react (ESM, brotli, excl. peers)",
+      "name": "@blac/react (ESM, brotli, bindings only)",
       "path": "dist/index.js",
-      "limit": "5.8 kB",
+      "limit": "4 kB",
+      "ignore": [
+        "react",
+        "react-dom",
+        "@blac/core",
+        "@types/react",
+        "@dirtytalk/structural"
+      ]
+    },
+    {
+      "name": "@blac/react (ESM, brotli, incl. tracking, excl. peers)",
+      "path": "dist/index.js",
+      "limit": "10.8 kB",
       "ignore": [
         "react",
         "react-dom",
@@ -79,7 +91,7 @@
   ],
   "scripts": {
     "dev": "vp pack --watch",
-    "build": "vp pack && tsc -p tsconfig.build.json && for f in dist/*.d.ts; do cp \"$f\" \"${f%.d.ts}.d.cts\"; done",
+    "build": "vp pack",
     "clean": "rm -rf dist",
     "format": "vp fmt \".\"",
     "format:check": "vp fmt \".\" --check",

@@ -20,8 +20,9 @@ export default defineConfig({
       testing: 'src/testing.tsx',
     },
     format: ['esm', 'cjs'],
-    clean: false,
-    dts: false,
+    clean: true,
+    dts: true,
+    tsconfig: 'tsconfig.build.json',
     sourcemap: true,
     external: ['@blac/core'],
     outExtensions({ format }) {

@@ -21,8 +21,9 @@ export default defineConfig({
       internal: 'src/internal.ts',
     },
     format: ['esm', 'cjs'],
-    clean: false,
-    dts: false,
+    clean: true,
+    dts: true,
+    tsconfig: 'tsconfig.build.json',
     sourcemap: true,
     outExtensions({ format }) {
       return {
