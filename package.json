@@ -6,6 +6,7 @@
     "build": "vp run -F './packages/*' build",
     "clean": "vp run -F './packages/*' -F './apps/*' clean",
     "test": "vp run -F './packages/*' test",
+    "test:local-dirtytalk": "vp test run --config vitest.local-dirtytalk.config.ts packages/blac-core packages/blac-react",
     "test:watch": "vp run -F './packages/*' test:watch",
     "lint": "vp run -F './packages/*' lint",
     "lint:fix": "vp run -F './packages/*' lint:fix",

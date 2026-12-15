@@ -273,9 +273,9 @@ describe('known gaps', () => {
     expect(r.out).toBe(4);
   });
 
-  // A memo child's reads through the parent's proxy count for the parent only
-  // in renders where the child renders too; after a bail-out they are lost.
-  it.fails('a memo child reading through a reused parent proxy', async () => {
+  // Structural 0.2.0 loses the child's reads after a memo bailout.
+  const memoTest = process.env.BLAC_LOCAL_DIRTYTALK ? it : it.fails;
+  memoTest('a memo child reading through a reused parent proxy', async () => {
     class Profile extends Store<{
       user: { name: string; email: string };
       count: number;
