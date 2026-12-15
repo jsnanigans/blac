@@ -35,9 +35,7 @@ function flush(): void {
   const queue = pending;
   pending = null;
   if (queue === null) return;
-  let firstError: unknown;
-  let hasError = false;
-  let extraErrors: unknown[] | undefined;
+  let errors: unknown[] | undefined;
 
   for (let i = 0; i < queue.length; i += 5) {
     // A disposed instance took its refs with it, and its key may already
@@ -51,23 +49,14 @@ function flush(): void {
         queue[i + 3] as string,
       );
     } catch (error) {
-      if (!hasError) {
-        firstError = error;
-        hasError = true;
-      } else {
-        extraErrors ??= [];
-        extraErrors.push(error);
-      }
+      (errors ??= []).push(error);
     }
   }
 
-  if (hasError) {
-    if (extraErrors !== undefined) {
-      throw new AggregateError(
-        [firstError, ...extraErrors],
-        'Multiple errors occurred during deferred release',
-      );
-    }
-    throw firstError;
-  }
+  if (!errors) return;
+  if (errors.length === 1) throw errors[0];
+  throw new AggregateError(
+    errors,
+    'Multiple errors occurred during deferred release',
+  );
 }
