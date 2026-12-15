@@ -443,6 +443,8 @@ the root id.
 
 ### How React ties in
 
+The [lifecycle diagram](/docs/guide/mental-model#the-full-lifecycle-mount-to-unmount) shows when React claims and releases an instance. Here we focus on the paths committed for one consumer.
+
 `useBloc` needs **no selector** because the JSX _is_ the interest declaration.
 Per render it renders against the recording proxy, then at commit calls
 `consumer.setPaths(paths)` on its `container.consume(...)` consumer — after

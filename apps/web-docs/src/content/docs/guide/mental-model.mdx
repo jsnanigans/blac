@@ -82,9 +82,9 @@ This is not a BlaC-specific trick; it is the core algorithm of the [`@dirtytalk/
 
 There is no `autoTrack` flag. A consumer is in one of two modes, decided purely by whether you pass a `select` callback:
 
-| Mode                                       | How interest is set                                       | Re-renders when                                        |
-| ------------------------------------------ | --------------------------------------------------------- | ------------------------------------------------------ |
-| **Auto-track** (default, `select` omitted) | Proxy records the paths you read in render                | A read path's value changes                            |
+| Mode                                       | How interest is set                                 | Re-renders when                                        |
+| ------------------------------------------ | --------------------------------------------------- | ------------------------------------------------------ |
+| **Auto-track** (default, `select` omitted) | Proxy records the paths you read in render          | A read path's value changes                            |
 | **`select` provided**                      | You return an array; consumer paths are `ALL_PATHS` | The returned array differs per-index (via `Object.is`) |
 
 `select` is the deliberate opt-out: you trade automatic per-path tracking for an explicit array, useful when you want to depend on a computed value or narrow a noisy read. See [Dependency Tracking](/docs/react/dependency-tracking) for the decision guide and [useBloc](/docs/react/use-bloc) for the full option list.
@@ -135,7 +135,7 @@ Inputs to a bloc come in two flavors with opposite requirements, and conflating 
 - **`args`** is _serializable identity data_ — the user id whose data this bloc holds. It is forwarded to `init(args)` and used to compute the instance key, so two `useBloc(UserCubit, { args: { id: 7 } })` calls share one instance and a different id gets a different instance. Because it keys identity, `args` **must be serializable** (a function in `args` throws — put it in deps).
 - **`deps`** is _non-serializable, per-consumer handles_ — callbacks, API clients, refs. These must **not** affect identity (a shared instance can't have one identity per callback), so they are merged per consumer rather than baked into the key.
 
-Keeping these lanes separate is what lets a single shared instance accept per-consumer wiring without an override race (two consumers fighting over one value). The `args` lane is a first-class `useBloc` option and the sole source of instance identity; the `deps` runtime mechanism on `StateContainer` is currently internal and not exposed as a `useBloc` option in the React surface. The motivation and full mechanics live in [Inputs: args and deps](/docs/guide/inputs).
+Pass construction data to `useBloc` and contribute live handles with `useBlocDeps`. Assign each handle to one owner to avoid conflicting writes. See [Inputs](/docs/guide/inputs).
 
 ### Immutable emit
 
@@ -153,13 +153,13 @@ BlaC borrows liberally and differs deliberately. Its core bet is **transparent p
 
 ### How BlaC compares to the field
 
-| Library                       | Core model                                    | How re-renders are scoped                              | Lifecycle & cleanup                                                      | Where BlaC differs                                                                                                                                                                                         |
-| ----------------------------- | --------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`useState` + `useContext`** | Hooks inside the component tree               | Entire context subtree re-renders unless split by hand | Tied to the provider component's mount                                   | BlaC moves logic out of JSX into a plain class, tracks leaf paths automatically, and needs no `<Provider>` wrapper.                                                                                        |
-| **Zustand**                   | Module-scoped immutable store + hooks         | Manual selectors (`useStore(s => s.count)`)            | Manual reset (`store.setState(initial)`); stores live forever by default | BlaC replaces manual selectors with a render-time recording Proxy and automatically disposes instances when the last consumer unmounts.                                                                    |
-| **Redux Toolkit**             | Single store, slices, reducers, thunks        | Manual selectors (`useSelector`) + `reselect`          | Global store; manual slice cleanup                                       | BlaC collates state, actions, and derived getters into a single `Cubit` class instead of splitting logic across slices, thunks, and selectors.                                                             |
-| **MobX**                      | Observable mutable objects + `observer()` HOC | Automatic runtime observable tracking                  | Manual or owner-bound                                                    | BlaC uses **immutable** state snapshots (`emit`, `patch`, `update`) so history, diffs, and React concurrent rendering work without observable wrappers or `observer()` HOCs.                               |
-| **Jotai / Signals**           | Fine-grained bottom-up atoms                  | Per-atom subscription                                  | GC'd or scoped to a Provider                                             | Atoms excel at fine-grained independent values; BlaC groups related state, methods, and lifecycle into a cohesive domain class with named workflows.                                                       |
+| Library                       | Core model                                    | How re-renders are scoped                              | Lifecycle & cleanup                                                      | Where BlaC differs                                                                                                                                                                                              |
+| ----------------------------- | --------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`useState` + `useContext`** | Hooks inside the component tree               | Entire context subtree re-renders unless split by hand | Tied to the provider component's mount                                   | BlaC moves logic out of JSX into a plain class, tracks leaf paths automatically, and needs no `<Provider>` wrapper.                                                                                             |
+| **Zustand**                   | Module-scoped immutable store + hooks         | Manual selectors (`useStore(s => s.count)`)            | Manual reset (`store.setState(initial)`); stores live forever by default | BlaC replaces manual selectors with a render-time recording Proxy and automatically disposes instances when the last consumer unmounts.                                                                         |
+| **Redux Toolkit**             | Single store, slices, reducers, thunks        | Manual selectors (`useSelector`) + `reselect`          | Global store; manual slice cleanup                                       | BlaC collates state, actions, and derived getters into a single `Cubit` class instead of splitting logic across slices, thunks, and selectors.                                                                  |
+| **MobX**                      | Observable mutable objects + `observer()` HOC | Automatic runtime observable tracking                  | Manual or owner-bound                                                    | BlaC uses **immutable** state snapshots (`emit`, `patch`, `update`) so history, diffs, and React concurrent rendering work without observable wrappers or `observer()` HOCs.                                    |
+| **Jotai / Signals**           | Fine-grained bottom-up atoms                  | Per-atom subscription                                  | GC'd or scoped to a Provider                                             | Atoms excel at fine-grained independent values; BlaC groups related state, methods, and lifecycle into a cohesive domain class with named workflows.                                                            |
 | **TanStack Query**            | Server-state cache keyed by `queryKey`        | Per-query observer + `notifyOnChangeProps`             | Ref-counted cache with `staleTime` / `gcTime`                            | BlaC's `args` keying and ref-counted registry mirror Query's ergonomics, while [`@blac/async`](/docs/guide/async-resources/) brings `resource()`, `mutation()`, and tag invalidation directly into your Cubits. |
 
 ### Same feature, three ways
@@ -208,44 +208,31 @@ For the broader architectural reasoning behind separating **UI**, **Logic**, and
 
 ## The full lifecycle: mount to unmount
 
-Putting it together, here is what one `useBloc(UserCubit, { args: { id: 7 } })` call does across its life.
+Consider two panels that both read `useBloc(UserCubit, { args: { id: 7 } })`. They share the instance in their registry, but each panel records its own reads.
 
 ```text
-MOUNT
-  1. resolve instance key   static key(args)? → structural key from args
-                            → provider context args → "default"
-  2. acquire(UserCubit, { args, refId })
-       ├─ exists?  → return it, refs[refId]++          (share)
-       └─ new?     → new UserCubit(); registry configures instance;
-                     init(args) runs once; refs = 1     (create)
-  3. first render: trackRender wraps state → proxy + empty path set
-  4. you read state.name in JSX → path "name" recorded
-  5. commit: consumer = bloc.consume(onChange)
-     consumer.setPaths({ "name" })
-  7. onMount(bloc) fires
-
-LIVE
-  · a method calls emit/patch/update
-  · changes coalesce within the microtask → one flush
-  · dirty set computed once → intersected with each consumer's interest
-  · matching consumers re-render → trackRender runs again →
-    interest reshapes if reads changed
-  · stateChanged / plugin onStateChange fire per flush
-
-UNMOUNT
-  8. onUnmount(bloc) fires      (bloc still alive here)
-  9. release(UserCubit, { args, refId })  → refs[refId]--
- 10. refs.size === 0 && !keepAlive?
-       ├─ yes → dispose(): 'dispose' event, consumers dropped,
-       │         registry entry removed, cascade-dispose zero-ref deps
-       └─ no  → instance stays (another consumer, or keepAlive)
- 11. consumer.dispose(); tracker torn down
+Render     Resolve explicit args or inherited provider args
+           → derive key and find or create the instance
+           → seed new state with init(args) and record reads
+           → no counted owner yet
+               ├─ abandoned render → unowned instance eligible for cleanup
+               └─ committed render ↓
+Commit     Claim a reference and activate on first ownership
+           → onMount and the consumer’s subscription
+           → useBlocDeps applies its slice in a layout effect
+Live       State changes → microtask flush → interested consumers render
+Unmount    Remove this consumer’s subscription and run onUnmount
+           → defer release to a microtask so another mount can take over
+Release    Any references or dependents left?
+               ├─ yes → still owned
+               └─ no  → deactivate and abort the activation signal
+                           ├─ keepAlive → retain state for reuse
+                           └─ otherwise → dispose and release dependencies
 ```
 
-Two details worth internalizing:
+Closing the first panel removes its subscription. The second keeps the shared instance active. Closing the second lets BlaC release it, unless another owner takes over. A later activation of a retained instance receives a new signal and keeps the original state.
 
-- **Acquire/release agree on the key.** The same resolved instance key is used for both, so the bloc you acquired is the bloc you release. Get the key wrong (e.g. a non-serializable value in `args` producing a new key every render) and you create-and-dispose a fresh instance per render — the classic "new instance every render" symptom.
-- **`onUnmount` runs before `release`.** The bloc is still alive inside `onUnmount`, so you can read its final state there; only after does the ref drop and disposal possibly fire.
+Seed synchronous state in `init`. Start shared work in `onActivate` and wait for `onDepsChanged` if it needs handles from React. See [Cubit lifetimes](/docs/core/cubit#lifecycle-args-and-deps).
 
 ## See also
 

@@ -42,14 +42,15 @@ That is the whole setup. There is no store to configure, no provider to wrap the
 
 ## Packages
 
-| Package                | What it gives you                                                      |
-| ---------------------- | ---------------------------------------------------------------------- |
-| `@blac/core`           | `Cubit`, the registry, `watch()`, cross-bloc tracking, plugins. No React. |
-| `@blac/react`          | `useBloc`, `BlocProvider`, `RegistryProvider`, and testing helpers.    |
-| `@blac/async`          | `resource()`, `mutation()` and tag-based `invalidate()`, kept in state. |
-| `@blac/plugin-persist` | Persist state to IndexedDB or Web Storage.                             |
-| `@blac/devtools-*`     | An in-app panel and a Chrome DevTools extension.                       |
-| `@blac/logging-plugin` | Structured logs of state changes.                                      |
+| Package                | What it gives you                                                                                        |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- |
+| `@blac/core`           | `Cubit`, the registry, `watch()`, [signals](/docs/core/signals), cross-bloc tracking, plugins. No React. |
+| `@blac/react`          | `useBloc`, `BlocProvider`, `RegistryProvider`, and testing helpers.                                      |
+| `@blac/async`          | Resources, mutations, latest-result tasks and task draining.                                             |
+| `@blac/migrate`        | Optional CLI for [upgrading v1 projects](/docs/guide/migrating-from-v1).                                 |
+| `@blac/plugin-persist` | Persist state to IndexedDB or Web Storage.                                                               |
+| `@blac/devtools-*`     | An in-app panel and a Chrome DevTools extension.                                                         |
+| `@blac/logging-plugin` | Structured logs of state changes.                                                                        |
 
 <details>
 <summary>Under the hood: DirtyTalk</summary>
@@ -60,13 +61,13 @@ The change tracking (path-based dirty tracking, the render-time proxy, batched f
 
 ## How it compares
 
-| Library           | Where logic lives        | What decides re-renders                       | Lifecycle and sharing                                       |
-| ----------------- | ------------------------ | --------------------------------------------- | ----------------------------------------------------------- |
+| Library           | Where logic lives        | What decides re-renders                        | Lifecycle and sharing                                       |
+| ----------------- | ------------------------ | ---------------------------------------------- | ----------------------------------------------------------- |
 | **BlaC**          | Typed `Cubit` classes    | Values read during render, recorded by a proxy | Ref-counted registry: shared, keyed, isolated or kept alive |
-| **Zustand**       | Store creator function   | A selector per hook (`useStore(s => s.x)`)    | Module singleton, or a store in context                     |
-| **Redux Toolkit** | Slices, reducers, thunks | `useSelector`, often with `createSelector`    | One global store in `<Provider>`                            |
-| **MobX**          | Observable classes       | Observables read inside `observer()`          | You create instances; share them through context            |
-| **Jotai**         | Small composed atoms     | A subscription per atom                       | Provider, or the default store                              |
+| **Zustand**       | Store creator function   | A selector per hook (`useStore(s => s.x)`)     | Module singleton, or a store in context                     |
+| **Redux Toolkit** | Slices, reducers, thunks | `useSelector`, often with `createSelector`     | One global store in `<Provider>`                            |
+| **MobX**          | Observable classes       | Observables read inside `observer()`           | You create instances; share them through context            |
+| **Jotai**         | Small composed atoms     | A subscription per atom                        | Provider, or the default store                              |
 
 [Mental Model](/docs/guide/mental-model/#honest-comparisons) has the longer comparison, including when another library is the better fit.
 
