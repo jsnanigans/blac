@@ -562,7 +562,10 @@ export abstract class StateContainer<
   // @internal
   [REMOVE_DEPS_OWNER](ownerId: string): void;
   // @internal
-  [SET_ACTIVE](active: boolean):
+  [SET_ACTIVE](
+    active: boolean,
+    observeActivation?: boolean,
+  ):
     | {
         kind: 'activated';
         signal: AbortSignal;

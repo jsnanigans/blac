@@ -229,6 +229,7 @@ export abstract class StateContainer<
   [ON_ACTIVATED](handler: (signal: AbortSignal) => void): () => void {
     if (this._disposed) return () => {};
     (this._activationHandlers ??= new Set()).add(handler);
+    if (this._activation === true) this._activation = new AbortController();
     if (this._activation) handler(this._activation.signal);
     return () => {
       this._activationHandlers?.delete(handler);
@@ -240,16 +241,24 @@ export abstract class StateContainer<
    * with the same value are no-ops, so the registry can call it from every
    * acquire/release without tracking edges itself.
    *
-   * Returns which real transition (if any) just happened, so the registry can
-   * emit the matching `activated`/`deactivated` plugin event without exposing
-   * `_activation` itself — `'none'` for an idempotent no-op call.
+   * Returns the transition to publish. Unobserved activations need no signal
+   * until an onActivated handler subscribes.
    */
   [SET_ACTIVE](
     active: boolean,
+    observeActivation = true,
   ): { kind: 'activated'; signal: AbortSignal } | 'deactivated' | 'none' {
     if (this._disposed) return 'none';
     if (active === (this._activation !== null)) return 'none';
     if (active) {
+      if (
+        !observeActivation &&
+        !this._activationHandlers?.size &&
+        this.onActivate === StateContainer.prototype.onActivate
+      ) {
+        this._activation = true;
+        return 'none';
+      }
       this._activation = new AbortController();
       const { signal } = this._activation;
       this.onActivate(signal);
@@ -265,7 +274,7 @@ export abstract class StateContainer<
           }
         }
       }
-      return { kind: 'activated', signal: this._activation.signal };
+      return { kind: 'activated', signal };
     }
     this._abortActivation();
     this.onDeactivate();
@@ -275,6 +284,10 @@ export abstract class StateContainer<
   private _abortActivation(): void {
     // A bare `abort()` builds a new AbortError (stack trace included) on every
     // deactivation; one shared reason keeps the same `name` without that cost.
+    if (this._activation === true) {
+      this._activation = null;
+      return;
+    }
     this._activation?.abort(
       (deactivatedReason ??= new DOMException(
         'The bloc was deactivated',
@@ -315,9 +328,10 @@ export abstract class StateContainer<
   private _disposed = false;
   // The hydration state machine; built by the first `$blac.hydration` read.
   private _hydration: BlacHydration<S> | null = null;
-  private _config: StateContainerConfig = EMPTY_RECORD;
+  private _args?: Args;
   private _initCalled = false;
-  private _activation: AbortController | null = null;
+  // true means active with no signal requested yet.
+  private _activation: AbortController | true | null = null;
   private _activationHandlers: Set<(signal: AbortSignal) => void> | null = null;
 
   // Dev-only emit-rate circuit breaker state (see configureBlac.maxEmitsPerSecond).
@@ -411,7 +425,7 @@ export abstract class StateContainer<
   }
 
   get args(): Args | undefined {
-    return this._config.args as Args | undefined;
+    return this._args;
   }
 
   /**
@@ -533,22 +547,22 @@ export abstract class StateContainer<
    * registry `created` event, and runs `init()` once. See `INIT_CONFIG`.
    */
   [INIT_CONFIG](config: StateContainerConfig): void {
-    this._config = { ...config };
+    this._args = config.args as Args;
     const className = getBlacName(
       this.constructor as StateContainerConstructor,
     );
-    this._name = this._config.name || className;
-    this._debug = this._config.debug ?? false;
-    this._instanceId = generateSimpleId(className, this._config.instanceId);
+    this._name = config.name || className;
+    this._debug = config.debug ?? false;
+    this._instanceId = generateSimpleId(className, config.instanceId);
     // Must precede init(): init() may `depend()` or emit, and both have to
     // resolve against the owning registry.
-    this._registry = this._config.registry ?? this._registry;
+    this._registry = config.registry ?? this._registry;
     // `created` must fire after init(): firing it first lets a plugin start
     // hydration that init()'s own seeding emit then cancels, silently
     // discarding persisted state.
     if (!this._initCalled) {
       this._initCalled = true;
-      this.init(this._config.args as Args);
+      this.init(this._args);
     }
     this._registry.emit('created', this);
 

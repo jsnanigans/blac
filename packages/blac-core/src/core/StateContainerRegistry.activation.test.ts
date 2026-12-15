@@ -61,6 +61,31 @@ describe('activation lifecycle', () => {
 });
 
 describe('onActivated', () => {
+  it('shares one signal with late subscribers and renews it on reactivation', () => {
+    class Plain extends Cubit<{ n: number }> {
+      static keepAlive = true;
+      constructor() {
+        super({ n: 0 });
+      }
+    }
+    const registry = new StateContainerRegistry();
+    const bloc = registry.acquire(Plain, 'k');
+    const signals: AbortSignal[] = [];
+    const stop = onActivated(bloc, (signal) => signals.push(signal));
+    onActivated(bloc, (signal) => signals.push(signal))();
+    expect(signals).toHaveLength(2);
+    expect(signals[0]).toBe(signals[1]);
+    stop();
+    registry.release(Plain, 'k');
+    expect(signals[0].aborted).toBe(true);
+
+    registry.on('activated', (_, signal) => signals.push(signal));
+    registry.acquire(Plain, 'k');
+    expect(signals[2].aborted).toBe(false);
+    registry.clear(Plain);
+    expect(signals[2].aborted).toBe(true);
+  });
+
   it('runs on each activation with its signal, and not after unsubscribe', () => {
     const registry = new StateContainerRegistry();
     const bloc = registry.acquire(KeptAlive, 'k', { refId: 'a' });

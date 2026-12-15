@@ -189,7 +189,10 @@ export class StateContainerRegistry {
    * the instance's own `onActivate`/`onDeactivate`.
    */
   private _syncActivation(entry: InstanceEntry): void {
-    const transition = entry.instance[SET_ACTIVE](!this._hasNoOwners(entry));
+    const transition = entry.instance[SET_ACTIVE](
+      !this._hasNoOwners(entry),
+      !!this.listeners.get('activated')?.size,
+    );
     if (transition === 'none') return;
     if (transition === 'deactivated') {
       this.emit('deactivated', entry.instance);
@@ -412,11 +415,13 @@ export class StateContainerRegistry {
 
       this._syncActivation(entry);
 
-      if (!options.sweepIfUnowned) {
-        clearTimeout(entry.sweepTimer);
-        entry.sweepTimer = undefined;
-      } else if (entry.sweepTimer !== undefined) {
-        this._scheduleSweep(Type, entry);
+      if (entry.sweepTimer !== undefined) {
+        if (options.sweepIfUnowned) {
+          this._scheduleSweep(Type, entry);
+        } else {
+          clearTimeout(entry.sweepTimer);
+          entry.sweepTimer = undefined;
+        }
       }
 
       return entry.instance;
