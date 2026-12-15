@@ -1,5 +1,6 @@
 import { onActivated, type Cubit } from '@blac/core';
 import { reportError } from './config';
+import { trackTask } from './tasks';
 import { indexTags } from './invalidate';
 import type { AsyncState, DataOf, SlotKey } from './types';
 
@@ -60,32 +61,40 @@ export function resource<
     host.update((s) => ({ ...s, [key]: next }));
 
   const run = (): Promise<void> => {
-    if (enabled && !enabled(host.state, host.args as A))
+    if (
+      host.$blac.disposed ||
+      lifetime?.aborted ||
+      (enabled && !enabled(host.state, host.args as A))
+    )
       return Promise.resolve();
     inflight?.controller.abort(new DOMException('Superseded', 'AbortError'));
     const controller = new AbortController();
-    const signal = lifetime
-      ? AbortSignal.any([lifetime, controller.signal])
-      : controller.signal;
+    const signal = AbortSignal.any([
+      lifetime ?? host.$blac.signal,
+      controller.signal,
+    ]);
     stale = false;
     if (slot().status !== 'loading') settled = slot();
     set({ status: 'loading', data: slot().data });
-    const promise = fn(signal, host.args as A)
-      .then(
-        (data) => {
-          if (signal.aborted) return;
-          loadedAt = Date.now();
-          set({ status: 'success', data });
-        },
-        (error) => {
-          if (signal.aborted) return;
-          set({ status: 'error', error, data: slot().data });
-          reportError(error, ctx, onError);
-        },
-      )
-      .finally(() => {
-        if (inflight?.controller === controller) inflight = null;
-      });
+    const promise = trackTask(
+      host,
+      fn(signal, host.args as A)
+        .then(
+          (data) => {
+            if (signal.aborted) return;
+            loadedAt = Date.now();
+            set({ status: 'success', data });
+          },
+          (error) => {
+            if (signal.aborted) return;
+            set({ status: 'error', error, data: slot().data });
+            reportError(error, ctx, onError);
+          },
+        )
+        .finally(() => {
+          if (inflight?.controller === controller) inflight = null;
+        }),
+    );
     inflight = { controller, promise };
     return promise;
   };
@@ -100,13 +109,14 @@ export function resource<
   };
 
   const write: Write<T> = (updater) => {
+    if (host.$blac.disposed) return () => {};
     const prev = slot();
     inflight?.controller.abort(new DOMException('Superseded', 'AbortError'));
     inflight = null;
     set({ status: 'success', data: updater(prev.data) });
     const written = slot();
     return () => {
-      if (slot() !== written) return;
+      if (host.$blac.disposed || slot() !== written) return;
       set(prev.status === 'loading' && !inflight ? settled : prev);
     };
   };
@@ -120,16 +130,23 @@ export function resource<
     },
   };
 
+  let unindex: (() => void) | undefined;
+  if (tags)
+    host.$blac.signal.addEventListener('abort', () => unindex?.(), {
+      once: true,
+    });
   onActivated(host, (signal) => {
     lifetime = signal;
-    const unindex = tags
-      ? indexTags(host.$blac.registry, tags(host.args as A), entry)
-      : null;
+    if (tags) {
+      unindex?.();
+      unindex = indexTags(host.$blac.registry, tags(host.args as A), entry);
+    }
     signal.addEventListener(
       'abort',
       () => {
+        inflight?.controller.abort();
         inflight = null;
-        if (host.$blac.disposed) return unindex?.();
+        if (host.$blac.disposed) return;
         // A load cut short by deactivation must not leave the slot loading.
         if (slot().status === 'loading') set(settled);
       },

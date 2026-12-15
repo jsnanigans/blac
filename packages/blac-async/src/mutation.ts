@@ -1,10 +1,13 @@
 import type { Cubit } from '@blac/core';
 import { getAsyncConfig, reportError } from './config';
+import { trackTask } from './tasks';
 import { invalidate } from './invalidate';
 import { writes, type Resource } from './resource';
 import type { AsyncState, DataOf, SlotKey } from './types';
 
 export interface MutationOptions<I, R, A = unknown, T = unknown> {
+  /** Repeated calls share the in-flight promise, regardless of input. */
+  exclusive?: boolean;
   /** Tags to invalidate after success. */
   invalidates?: (input: I, data: R, args: A) => readonly string[];
   /** Message handed to the global `onSuccess`, e.g. for a toast. */
@@ -29,6 +32,7 @@ export function mutation<
   key: K,
   fn: (input: I, args: A) => Promise<DataOf<S[K]>>,
   {
+    exclusive = false,
     invalidates,
     success,
     onError,
@@ -42,26 +46,45 @@ export function mutation<
     return next;
   };
 
-  return async (input) => {
+  let latest = 0;
+  let pending: Promise<AsyncState<R>> | undefined;
+  const run = async (input: I, request: number): Promise<AsyncState<R>> => {
+    if (host.$blac.disposed) return { status: 'idle' };
     const rollback =
       optimistic &&
       writes.get(optimistic.target)?.((data) => optimistic.apply(data, input));
     set({ status: 'loading' });
     try {
       const data = await fn(input, host.args as A);
-      const result = set({ status: 'success', data });
+      const result = { status: 'success', data } as const;
+      if (host.$blac.disposed) return result;
+      if (request === latest) set(result);
       if (invalidates)
         invalidate(
           invalidates(input, data, host.args as A),
           host.$blac.registry,
         );
-      if (success) getAsyncConfig().onSuccess?.(success, { ...ctx, data });
+      if (success && request === latest)
+        getAsyncConfig().onSuccess?.(success, { ...ctx, data });
       return result;
     } catch (error) {
-      const result = set({ status: 'error', error });
+      const result = { status: 'error', error } as const;
+      if (host.$blac.disposed) return result;
       rollback?.();
-      reportError(error, ctx, onError);
+      if (request === latest) {
+        set(result);
+        reportError(error, ctx, onError);
+      }
       return result;
     }
+  };
+
+  return (input) => {
+    if (exclusive && pending) return pending;
+    const task = trackTask(host, run(input, ++latest));
+    if (!exclusive) return task;
+    return (pending = task.finally(() => {
+      pending = undefined;
+    }));
   };
 }

@@ -16,6 +16,18 @@ const setup = (options = {}) => {
 };
 
 describe('resource', () => {
+  it('aborts manual loads on disposal, even without an activation', async () => {
+    const Probe = probe();
+    const p = new Probe();
+    const load = p.r.load();
+    p.dispose();
+    expect(p.calls[0].signal.aborted).toBe(true);
+    p.calls[0].d.resolve(1);
+    await load;
+    await p.r.reload();
+    expect(p.calls).toHaveLength(1);
+  });
+
   it('loads on activation and stores success in the slot', async () => {
     const { acquire } = setup();
     const p = acquire();

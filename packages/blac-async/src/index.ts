@@ -1,3 +1,4 @@
+export { latestTask, trackTask, settleTasks, type LatestTask } from './tasks';
 export { resource } from './resource';
 export type { Resource, ResourceOptions } from './resource';
 export { mutation } from './mutation';

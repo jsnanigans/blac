@@ -23,7 +23,10 @@ export function indexTags(
     entries.add(entry);
   }
   return () => {
-    for (const tag of tags) index.get(tag)?.delete(entry);
+    for (const tag of tags) {
+      const entries = index.get(tag);
+      if (entries?.delete(entry) && !entries.size) index.delete(tag);
+    }
   };
 }
 
