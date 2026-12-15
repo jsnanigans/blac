@@ -338,8 +338,7 @@ export class DepSession {
       this.reconciled = true;
       this.lastPrimary = capture.primary;
       this.lastPrimaryPaths = capture.settledPrimaryPaths;
-      this.lastEntries =
-        entries === null || entries.size === 0 ? null : new Map(entries);
+      this.lastEntries = entries;
     }
 
     return needsRetry;

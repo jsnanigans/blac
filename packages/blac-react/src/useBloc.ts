@@ -138,11 +138,7 @@ export function useBloc<
   // If a prior render pass on this same container was discarded before
   // committing (e.g. render-phase retry or cancelled Suspense), finish its
   // tracking before starting the new render pass.
-  if (binding.activeSession.current !== null) {
-    binding.activeSession.current.finishRender();
-    binding.activeSession.current = null;
-  }
-  binding.trackedRef.current = null;
+  finishTracking(binding);
 
   const rawState = container.state as ExtractState<T>;
   const select = options?.select;
@@ -193,14 +189,13 @@ export function useBloc<
     onUnmount: options?.onUnmount,
   };
 
-  // `useLayoutEffect` receives the render-local plan closure so commit publishes
-  // only the winning render pass's inputs.
+  // Register teardown before claim can invoke a throwing onMount.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(consumer.mount, NO_DEPS);
   // oxlint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     commit(consumer, plan);
   });
-  // oxlint-disable-next-line react-hooks/exhaustive-deps
-  useLayoutEffect(consumer.mount, NO_DEPS);
 
   return [state, binding.trackedBloc] as UseBlocReturn<T, ExtractState<T>>;
 }
@@ -216,8 +211,6 @@ interface PrimaryBinding {
   trackedRef: { current: unknown };
   activeSession: { current: RenderDepCapture | null };
   trackedBloc: StateContainer;
-  depProxies: WeakMap<StateContainer, DepProxyEntry>;
-  getDepProxy: (dep: StateContainer) => DepProxyEntry;
 }
 
 interface RenderPlan {
@@ -328,7 +321,7 @@ function createConsumer(): Consumer {
         try {
           consumer.deps.dispose();
         } finally {
-          cleanupCommittedBinding(consumer);
+          finishTracking(consumer.committedBinding);
         }
       }
     }
@@ -337,14 +330,15 @@ function createConsumer(): Consumer {
   return consumer;
 }
 
-function cleanupCommittedBinding(consumer: Consumer): void {
-  const binding = consumer.committedBinding;
-  if (binding === null) return;
-  if (binding.activeSession.current !== null) {
-    binding.activeSession.current.finishRender();
+function finishTracking(
+  binding: PrimaryBinding | null,
+  capture = binding?.activeSession.current,
+): void {
+  if (!binding || !capture) return;
+  capture.finishRender();
+  if (binding.activeSession.current === capture) {
     binding.activeSession.current = null;
   }
-  binding.trackedRef.current = null;
 }
 
 function getOrCreateBinding(
@@ -358,7 +352,7 @@ function getOrCreateBinding(
   const trackedRef = { current: null as unknown };
   const activeSession = { current: null as RenderDepCapture | null };
   const depProxies = new WeakMap<StateContainer, DepProxyEntry>();
-  let depWrappers: Map<object, unknown> | undefined;
+  let depWrappers: WeakMap<object, unknown> | undefined;
 
   const getDepProxy = (dep: StateContainer): DepProxyEntry => {
     const cached = depProxies.get(dep);
@@ -375,7 +369,7 @@ function getOrCreateBinding(
   // Dep proxies get `onDepHandle` too, so nested `.track()` calls (A→B→C)
   // record into the active render session.
   const onDepHandle = (handle: object): unknown => {
-    depWrappers ??= new Map();
+    depWrappers ??= new WeakMap();
     const cached = depWrappers.get(handle);
     if (cached !== undefined) return cached;
     const wrapper = makeDepWrapper(
@@ -394,8 +388,6 @@ function getOrCreateBinding(
     trackedRef,
     activeSession,
     trackedBloc: buildTrackedProxy(container, trackedRef, onDepHandle),
-    depProxies,
-    getDepProxy,
   };
   consumer.bindings.set(container, binding);
   return binding;
@@ -496,22 +488,8 @@ function release(consumer: Consumer): void {
   }
 }
 
-function finishRenderTracking(plan: RenderPlan): void {
-  const renderDeps = plan.renderDeps;
-  if (renderDeps !== null) {
-    renderDeps.finishRender();
-    if (plan.binding.activeSession.current === renderDeps) {
-      plan.binding.activeSession.current = null;
-    }
-  } else if (plan.binding.activeSession.current !== null) {
-    plan.binding.activeSession.current.finishRender();
-    plan.binding.activeSession.current = null;
-  }
-  plan.binding.trackedRef.current = null;
-}
-
 function commit(consumer: Consumer, plan: RenderPlan): void {
-  finishRenderTracking(plan);
+  finishTracking(plan.binding, plan.renderDeps ?? undefined);
 
   const live = claim(consumer, plan);
 
@@ -520,6 +498,14 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
   consumer.committedIsSelectMode = plan.isSelectMode;
   consumer.committedSelect = plan.select;
   consumer.committedSelection = plan.selection;
+
+  // Never apply paths or activate dependencies captured from a stale instance.
+  if (live !== plan.container || live.$blac.disposed) {
+    detach(consumer);
+    consumer.deps.clear();
+    consumer.onDisposed();
+    return;
+  }
 
   if (plan.isSelectMode) {
     const attached = attach(consumer, live, ALL_PATHS);
@@ -530,9 +516,7 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
     consumer.deps.clear();
     plan.binding.proxyCache = null;
 
-    if (live !== plan.container) {
-      consumer.bump();
-    } else if (live.state !== plan.renderedState) {
+    if (live.state !== plan.renderedState) {
       onChange(consumer);
     }
     return;
@@ -543,7 +527,7 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
 
   const primaryPaths = renderDeps.settle();
   const attached = attach(consumer, live, primaryPaths);
-  let needsRetry = live !== plan.container || live.state !== plan.renderedState;
+  let needsRetry = live.state !== plan.renderedState;
 
   if (!attached && consumer.deps.isUnchanged(renderDeps)) {
     if (consumer.deps.hasStaleSnapshots(renderDeps)) {

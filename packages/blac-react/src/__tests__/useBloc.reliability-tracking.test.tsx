@@ -682,3 +682,40 @@ describe('R3 — Restore live dependency getters after commit', () => {
     expect(committedInst.doubled).toBe(16);
   });
 });
+
+it('does not activate dependencies of a primary replaced before commit', () => {
+  let activations = 0;
+  let created = 0;
+  class Dep extends Cubit<{ n: number }> {
+    constructor() {
+      super({ n: 1 });
+    }
+    override onActivate() {
+      activations++;
+    }
+  }
+  class Parent extends Cubit<{ id: number }> {
+    dep = this.depend(Dep);
+    constructor() {
+      super({ id: ++created });
+    }
+  }
+  function Replace() {
+    useLayoutEffect(() => {
+      borrow(Parent).dispose();
+    }, []);
+    return null;
+  }
+  function Probe() {
+    const [state, parent] = useBloc(Parent);
+    return <span>{state.id === 1 ? parent.dep.track()[0].n : state.id}</span>;
+  }
+  render(
+    <>
+      <Replace />
+      <Probe />
+    </>,
+  );
+  expect(screen.getByText('2')).toBeTruthy();
+  expect(activations).toBe(0);
+});

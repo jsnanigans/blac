@@ -679,6 +679,25 @@ describe('R6 — Own imperative dependency access', () => {
 });
 
 describe('R7 — Make teardown exception-safe', () => {
+  it('releases the primary ref when onMount throws', async () => {
+    class Parent extends Cubit<{ n: number }> {
+      constructor() {
+        super({ n: 0 });
+      }
+    }
+    function Comp() {
+      useBloc(Parent, {
+        onMount() {
+          throw new Error('mount failed');
+        },
+      });
+      return null;
+    }
+    expect(() => render(<Comp />)).toThrow('mount failed');
+    await flush();
+    expect(hasInstance(Parent)).toBe(false);
+  });
+
   it('releases primary and dep refs and detaches subscriptions even when onUnmount throws', async () => {
     class Dep extends Cubit<{ n: number }> {
       constructor() {
@@ -803,11 +822,6 @@ describe('R7 — Make teardown exception-safe', () => {
     expect(getRefCount(ThrowingBloc)).toBe(1);
     expect(getRefCount(HealthyBloc)).toBe(1);
 
-    // Defer release runs in a microtask; catch the microtask exception via
-    // process unhandledRejection / queueMicrotask wrapper while verifying HealthyBloc still cleans up.
-    const { deferRelease } = await import('../deferRelease');
-    expect(typeof deferRelease).toBe('function');
-
     const errors: unknown[] = [];
     const origQueueMicrotask = globalThis.queueMicrotask;
     globalThis.queueMicrotask = ((cb: VoidFunction) => {
@@ -832,4 +846,24 @@ describe('R7 — Make teardown exception-safe', () => {
     expect(getRefCount(HealthyBloc)).toBe(0);
     expect(hasInstance(HealthyBloc)).toBe(false);
   });
+});
+
+it('rebinds when onMount disposes the first instance', () => {
+  let created = 0;
+  class Counter extends Cubit<{ id: number }> {
+    constructor() {
+      super({ id: ++created });
+    }
+  }
+  function Probe() {
+    const [state] = useBloc(Counter, {
+      onMount(bloc) {
+        if (bloc.state.id === 1) bloc.dispose();
+      },
+    });
+    return <span>{state.id}</span>;
+  }
+  render(<Probe />);
+  expect(screen.getByText('2')).toBeTruthy();
+  expect(getRefCount(Counter)).toBe(1);
 });
