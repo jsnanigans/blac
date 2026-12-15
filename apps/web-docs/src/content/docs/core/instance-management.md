@@ -21,30 +21,9 @@ Two consequences fall straight out of this model:
 
 ## How ref counting works
 
-When you call `useBloc(CounterCubit)` in React:
+A direct `acquire` takes a reference immediately. Pair it with `release` for the same class, arguments and reference ID. The final direct release disposes the instance synchronously if no dependents remain and `keepAlive` is off.
 
-1. The hook calls `acquire(CounterCubit)`, which either creates a new instance or returns the existing one.
-2. The ref count increments (+1). Each consumer gets its own ref (a unique `refId`), so two components reading the same bloc count as two refs.
-3. When the component unmounts, `release(CounterCubit)` decrements the ref count (-1).
-4. At ref count zero, the instance is disposed (unless `keepAlive` is set).
-
-This means shared instances are automatically cleaned up when no component needs them.
-
-```text
-acquire ───▶  ref count 1   (created, init() runs, 'created' fires)
-acquire ───▶  ref count 2   (same instance reused — shared)
-release ───▶  ref count 1   (still alive, one consumer remains)
-release ───▶  ref count 0   ─┬─ keepAlive?  yes ─▶ stays alive
-                             └─ keepAlive?  no  ─▶ dispose()
-                                                  ├─ 'dispose' system event fires
-                                                  ├─ subscriptions/handlers torn down
-                                                  ├─ entry removed from registry
-                                                  └─ ensure-created deps with 0 refs cascade-dispose
-```
-
-:::note[When does disposal actually happen?]
-Disposal is **synchronous** with the `release` call that drops the count to zero — there is no idle delay or timer. The very next `acquire` of that key (e.g. a new component mounting) creates a **fresh** instance with fresh state. If you need state to persist across that gap, use [`keepAlive`](/docs/core/configuration).
-:::
+React claims ownership at commit and defers release to a microtask. Two panels showing the same record can hand over ownership in a single commit without resetting the record. See the [render and release diagram](/docs/guide/mental-model#the-full-lifecycle-mount-to-unmount).
 
 ## Registry functions
 
@@ -398,7 +377,7 @@ release(CounterCubit);
 - [Configuration](/docs/core/configuration) — `keepAlive`, `static key`, and the circuit breakers that catch leaks
 - [Passing Inputs](/docs/guide/inputs) — `args` and the full instance-identity model
 - [System Events](/docs/core/system-events) — the `dispose` event that fires when an instance is torn down
-- [Testing core logic](/docs/testing/core) — using `clear`/`clearAll` to isolate the registry between tests
+- [Testing core logic](/docs/testing/core) — isolate tests and clean up with `withTestScope`
 
 ## Troubleshooting
 

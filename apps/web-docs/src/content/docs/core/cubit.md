@@ -20,7 +20,7 @@ class Cubit<
 | Type parameter | Default                 | Description                                                                                                                    |
 | -------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `S`            | `any`                   | The state shape. Must be an object type (`S extends object`); primitives like `number` or `string` are not supported as state. |
-| `Args`         | `void`                  | Serializable construction data delivered to `init(args)`. See [Args](#args-typed-construction-data).                           |
+| `Args`         | `void`                  | Serializable construction data delivered to `init(args)`. See [Args](#lifecycle-args-and-deps).                                |
 | `Deps`         | `Record<string, never>` | Non-serializable handles injected per consumer and read via `this.deps`. See [Deps](#deps-non-serializable-handles).           |
 
 `Cubit` re-declares `emit`, `patch` and `update` as **public**; on `StateContainer` the three are `protected`. That is the difference between them: a `StateContainer` owns its own transitions and callers go through the methods it exposes, while a `Cubit` can also be driven from outside. Extend `Cubit` unless you specifically want mutation sealed inside the class.
@@ -52,7 +52,7 @@ constructor(initialState: S, options?: StructuralContainerOptions)
 
 **Returns:** a new instance. The registry always builds instances zero-arg, so your subclass constructor takes no arguments — it only calls `super(initialState)`.
 
-**Behavior.** Runs before `init(args)`. Use it solely to set the initial state; args-derived setup belongs in [`init`](#init-args).
+**Behavior.** Runs before `init(args)`. Use it solely to set the initial state; args-derived setup belongs in [`init`](#initargs).
 
 ```ts twoslash
 import { Cubit } from '@blac/core';
@@ -270,15 +270,36 @@ function CartSummary() {
 
 ## Lifecycle, args, and deps
 
-A Cubit instance moves through a fixed sequence, and the input hooks slot into specific points:
+| Work                                                                   | Where it belongs                          |
+| ---------------------------------------------------------------------- | ----------------------------------------- |
+| Seed state from construction data, including renders React may discard | `init(args)`                              |
+| Keep a connection open while the instance has owners                   | `onActivate(signal)`                      |
+| Run a view-specific action for each committed consumer                 | [`onMount`](/docs/react/use-bloc#onmount) |
+| Wait for a live handle from React                                      | `onDepsChanged(next, prev)`               |
 
-1. **Construct** — `new Type()` runs your constructor, which calls `super(initialState)`. The constructor takes no arguments; the registry always builds instances zero-arg.
-2. **`init(args)`** — called **once**, synchronously, after construction and before any consumer reads the first snapshot. This is where args-derived setup belongs.
-3. **`onDepsChanged(next, prev)`** — called whenever the merged per-consumer `deps` view changes (and once more on dispose, with everything cleared).
-4. **Mutations** — `emit` / `update` / `patch` run as your methods are called.
-5. **Dispose** — a regular instance is disposed when the last owner releases it. A `keepAlive` instance survives until explicitly cleared.
+The activation signal aborts on deactivation. A later activation receives a fresh signal. **`this.$blac.signal` lasts until disposal**, including periods when a `keepAlive` instance has no active owners. Use it for work that should survive a route change, such as a save that belongs to the instance.
 
-Steps 2 and 3 are the two input lanes: **args** for serializable identity data, **deps** for live non-serializable handles. The rest of this section covers each.
+```ts twoslash
+import { Cubit } from '@blac/core';
+// ---cut---
+class Draft extends Cubit<{ text: string }> {
+  constructor() {
+    super({ text: '' });
+  }
+
+  save() {
+    return fetch('/draft', {
+      method: 'PUT',
+      body: this.state.text,
+      signal: this.$blac.signal,
+    });
+  }
+}
+```
+
+Handle cancellation in the caller along with other request failures. For one-time messages between blocs, see [Signals](/docs/core/signals).
+
+The registry constructs the instance with `new Type()`. Its constructor calls `super(initialState)`. The registry then calls `init(args)` once. Activation, dependency updates and state changes can repeat. The [lifecycle diagram](/docs/guide/mental-model#the-full-lifecycle-mount-to-unmount) shows how ownership determines when the instance is released.
 
 ### `init(args)`
 
@@ -294,7 +315,7 @@ protected init(args: Args): void
 
 **Returns:** `void`.
 
-**Behavior.** A protected lifecycle method — not callable from outside the class. The framework calls it **once per instance**, synchronously after `new Type()` and before the first state snapshot is read. It replaces the old `setConfig`/`setProps` patterns. When `useBloc` is called with `{ args }`, those args are required at the call site (type error if omitted when `Args != void`), used to derive the instance identity (different args ⇒ different instance), and available synchronously in `init` before any consumer sees state. See [Passing Inputs](/docs/guide/inputs) for the full args/identity model.
+**Behavior.** The registry calls `init` once after construction and before the first snapshot. The hook can inherit `args` from a provider. Set [`requiresArgs`](/docs/core/configuration#required-arguments) to reject missing arguments at runtime. See [Passing Inputs](/docs/guide/inputs) for identity and sharing.
 
 ```ts twoslash
 import { Cubit } from '@blac/core';
@@ -520,7 +541,7 @@ class CanvasRendererCubit extends Cubit<
 
 :::danger[Common mistakes with args and deps]
 
-- **Non-serializable value in `args`.** Args are hashed to derive instance identity; a function, ref, or class instance in `args` either throws (functions) or produces a fresh hash every render, spawning a new instance each time. Put non-serializable handles in `deps` instead. See [Troubleshooting](#a-new-instance-is-created-on-every-render).
+- **Non-serializable values in `args`.** Structural keying rejects functions. Use `deps` for callbacks, refs and controllers.
 - **Two consumers writing the same `deps` key.** Deps are merged per consumer into one view. If two `useBloc` call sites both supply `deps.controller`, the bloc sees one of them (last writer for that key) — decide a single owner.
 - **Reading `this.deps.x` without guarding.** A dep may legitimately be `undefined` (no consumer has supplied it yet, or it unmounted). Always use optional chaining, as in `this.deps.inputRef?.current`.
 
@@ -574,10 +595,10 @@ class ProfileCubit extends Cubit<{ name: string }> {
 These are available inside your Cubit class but not from the outside:
 
 - `this.state` — read the current state.
-- [`this.init(args)`](#init-args) — lifecycle called once before first snapshot (override when `Args` is declared).
-- [`this.onDepsChanged(next, prev)`](#ondepschanged-next-prev) — lifecycle called after each `deps` merge (override when `Deps` is declared).
+- [`this.init(args)`](#initargs) — lifecycle called once before first snapshot (override when `Args` is declared).
+- [`this.onDepsChanged(next, prev)`](#ondepschangednext-prev) — lifecycle called after each `deps` merge (override when `Deps` is declared).
 - `this.onSystemEvent(event, handler)` — listen to lifecycle events (see [System Events](/docs/core/system-events)).
-- [`this.depend(OtherClass)`](#depend-type) — declare a dependency on another state container (see [Bloc Communication](/docs/core/bloc-communication)).
+- [`this.depend(OtherClass)`](#dependtype) — declare a dependency on another state container (see [Bloc Communication](/docs/core/bloc-communication)).
 
 ## Public properties
 
@@ -716,17 +737,13 @@ See [Mutation methods: choosing a method](#choosing-a-method) above.
 
 **Symptom:** DevTools shows a new bloc instance being created and destroyed on every render, or the circuit-breaker throws "max instances exceeded."
 
-**Cause:** A non-serializable value (function, ref, class instance) is in `args`. Because `args` must be JSON-serializable, a fresh object reference each render produces a different hash and therefore a different instance key.
+**Cause:** The effective key changes between renders. Check for timestamps, random numbers or changing fields in the arguments. New plain objects with identical content share a structural key.
 
-**Fix:** Move non-serializable values to the bloc's `Deps` lane — they never affect instance identity:
+**Fix:** Put the stable identity in `args` and contribute callbacks separately.
 
 ```tsx
-// Non-serializable in args → new instance every render (throws in dev)
-useBloc(UploadCubit, { args: { onComplete: () => {} } });
-
-// Serializable identity in args, handle in deps
-useBloc(UploadCubit, { args: { endpoint: '/upload' } });
-// (wire the callback via deps — see Cubit Deps and Passing Inputs)
+const [, upload] = useBloc(UploadCubit, { args: { uploadId } });
+useBlocDeps(upload, { onComplete });
 ```
 
 See [Deps: non-serializable handles](#deps-non-serializable-handles) and [Troubleshooting: instance identity](/docs/guide/troubleshooting#instance-identity-too-many--too-few).

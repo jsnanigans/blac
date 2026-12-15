@@ -31,7 +31,7 @@ function watch<T extends readonly BlocInput[]>(
 
 | Parameter        | Type                                                   | Required | Description                                                                                                                                                            |
 | ---------------- | ------------------------------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bloc` / `blocs` | `T \| BlocRef<T>` or `readonly BlocInput[]`            | yes      | A bloc class (resolves to the default instance), an [`instance(Class, id)`](#watching-a-named-instance) reference, or a `readonly` array of either.                    |
+| `bloc` / `blocs` | `T \| BlocRef<T>` or `readonly BlocInput[]`            | yes      | A bloc class (resolves to the default instance), an [`instance(Class, id)`](#instanceblocclass-args) reference, or a `readonly` array of either.                       |
 | `callback`       | `(bloc: InstanceType<T>) => void \| typeof watch.STOP` | yes      | Runs once immediately with the current instance(s), then on every subsequent state change. Return `watch.STOP` to tear down the subscription from inside the callback. |
 
 **Returns:** a `stop()` function. Calling it unsubscribes and is idempotent — calling it more than once is safe.
@@ -249,6 +249,8 @@ const stop = watch([UserCubit, SettingsCubit] as const, ([user, settings]) => {
 ```
 
 ## When to use watch
+
+For one-time events such as signing out, see [Signals](/docs/core/signals). A signal reaches current listeners in one registry and stores no state.
 
 | Scenario                                             | Use                                  |
 | ---------------------------------------------------- | ------------------------------------ |

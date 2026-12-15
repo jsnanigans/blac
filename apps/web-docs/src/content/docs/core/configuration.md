@@ -1,6 +1,6 @@
 ---
 title: Configuration
-description: Per-class config with the @blac decorator (keepAlive, isolated, equality, key, excludeFromDevTools) and global config with configureBlac, including the circuit breakers that catch leaks and emit storms.
+description: Configure instance keys, required arguments, lifetime, equality and DevTools visibility per class, or set global defaults with configureBlac.
 ---
 
 There are two layers of configuration in BlaC, and it helps to keep them straight:
@@ -12,37 +12,24 @@ This page covers both. If you just want one bloc to survive route changes, you w
 
 ## Per-class config: `@blac`
 
-`BlacOptions` is a **union type** — you can specify exactly **one** option per `@blac` call. Each option sets a single static property on the class that the registry and React layer read at runtime.
+Combine options in a single `@blac` call. For example, a workspace can require an ID and retain its state between visits.
 
-```ts
+```ts twoslash
 import { blac, Cubit } from '@blac/core';
 
-@blac({ keepAlive: true })
-class AuthCubit extends Cubit<AuthState> {
+@blac({ requiresArgs: true, keepAlive: true })
+class Workspace extends Cubit<{ open: boolean }, { id: string }> {
   constructor() {
-    super({ user: null });
+    super({ open: false });
   }
 }
 ```
 
-:::caution[One option per call]
-Because `BlacOptions` is a union, this is a **type error** — you cannot combine options in a single call:
+### Required arguments
 
-```ts
-// Type error: object literal may only specify one of these members
-@blac({ keepAlive: true, key: (args) => args.id })
-class Bad extends Cubit<S> {}
-```
+Use `static requiresArgs = true` or `@blac({ requiresArgs: true })` to reject missing arguments at runtime. A derived class can opt out with `false`. This checks for `undefined` only. Validate the contents of the argument separately.
 
-To apply more than one, stack decorators (or chain function calls). Each call sets its own static property and returns the class:
-
-```ts
-@blac({ keepAlive: true })
-@blac({ key: (args) => args.id })
-class Good extends Cubit<S, { id: string }> {}
-```
-
-:::
+`useBloc` takes explicit arguments first and otherwise inherits them from the nearest matching `BlocProvider`. With neither source, a class that requires arguments throws before key resolution. Outside React, pass arguments to `ensure` or `acquire` directly. For watches, use [`instance(Type, args)`](/docs/core/watch#instanceblocclass-args).
 
 ### `{ keepAlive: true }`
 
@@ -178,11 +165,11 @@ The config object has four keys: the default `equality` function and three **cir
 
 Circuit breakers are guardrails for the two failure modes that quietly destroy a BlaC app: leaks (instances or refs that are created but never disposed) and emit storms (a tight loop pushing high-frequency data through state). They cost nothing on the happy path and turn a silent freeze into a loud, actionable error.
 
-| Option                | Guards against                                                                                                                                                                                    | Behavior when exceeded                                                           |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `maxInstancesPerType` | Too many **live instances** of one class — almost always an unstable instance key (a fresh object/array passed as `args` every render, or a missing `static key`) leaking one instance per render | `acquire` **throws**                                                             |
-| `maxRefsPerInstance`  | Too many **distinct refs** on one instance — consumer cleanup (e.g. a `useBloc` unmount `release`) never firing, so refs pile up without bound                                                    | `acquire` **throws**                                                             |
-| `maxEmitsPerSecond`   | An **emit storm** — a tight loop (RAF/animation, or an effect emitting on every commit) pushing high-frequency changes that saturate subscribers, plugins, and the main thread                    | Dev-only `console.warn` once per instance; **never throws**; no-op in production |
+| Option                | Guards against                                                                                                                                                                 | Behavior when exceeded                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| `maxInstancesPerType` | Too many **live instances** of one class — almost always an unstable instance key (changing values in `args`) leaking one instance per render                                  | `acquire` **throws**                                                             |
+| `maxRefsPerInstance`  | Too many **distinct refs** on one instance — consumer cleanup (e.g. a `useBloc` unmount `release`) never firing, so refs pile up without bound                                 | `acquire` **throws**                                                             |
+| `maxEmitsPerSecond`   | An **emit storm** — a tight loop (RAF/animation, or an effect emitting on every commit) pushing high-frequency changes that saturate subscribers, plugins, and the main thread | Dev-only `console.warn` once per instance; **never throws**; no-op in production |
 
 A few details that matter when tuning these:
 
@@ -197,7 +184,7 @@ If `acquire` throws an instance- or ref-limit error, raising the limit usually j
 
 ### `equality` (global default)
 
-The global equality function applied to every bloc that doesn't declare its own via [`@blac({ equality })`](#equality-equalityfn). The exported default, `shallowEqualState`, short-circuits on `Object.is`, returns `false` for non-objects/`null`, and otherwise compares top-level keys with `Object.is`. Swap it to change the default skip behavior for the whole app:
+The global equality function applied to every bloc that doesn't declare its own via [`@blac({ equality })`](#-equality-equalityfn-). The exported default, `shallowEqualState`, short-circuits on `Object.is`, returns `false` for non-objects/`null`, and otherwise compares top-level keys with `Object.is`. Swap it to change the default skip behavior for the whole app:
 
 ```ts twoslash
 import { configureBlac, shallowEqualState } from '@blac/core';

@@ -110,7 +110,7 @@ Fired when the instance is disposed (ref count reaches zero or `dispose()` is ca
 **Payload:** `void` — no payload; the instance is already disposed when this fires.
 
 :::tip[The dispose hook is your `componentWillUnmount`]
-If a bloc starts a `setInterval`, opens a WebSocket, or subscribes to something external in its constructor/`init`, the `dispose` event is where you stop it. The registry disposes the instance the moment its last consumer releases (see [Instance Management](/docs/core/instance-management)); without a `dispose` handler, those external resources keep running after the bloc is gone.
+Start shared timers and connections in `onActivate(signal)` and clean them up when the signal aborts. Use `dispose` or `this.$blac.signal` for resources that must survive deactivation. See [Cubit lifetimes](/docs/core/cubit#lifecycle-args-and-deps).
 :::
 
 ```ts twoslash
@@ -222,6 +222,8 @@ A useful way to see the relationship: a `stateChanged` system handler and a plug
 :::
 
 ## See also
+
+For one-time events such as signing out, see [Signals](/docs/core/signals). A signal reaches current listeners in one registry and stores no state.
 
 - [Plugins](/docs/core/plugins) — the same lifecycle hooks observed across all instances
 - [watch](/docs/core/watch) — observe a bloc's changes from outside the class (rides the same flush)

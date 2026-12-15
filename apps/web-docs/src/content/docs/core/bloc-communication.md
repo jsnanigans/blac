@@ -108,6 +108,8 @@ The `args` passed here must resolve to the same key the target instance is acqui
 
 ## Alternatives
 
+For one-time events such as signing out, see [Signals](/docs/core/signals). A signal reaches current listeners in one registry and stores no state.
+
 ### `ensure()` and `borrow()`
 
 For one-off access outside the class constructor, use registry functions directly:

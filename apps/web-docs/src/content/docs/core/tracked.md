@@ -130,15 +130,9 @@ Auto-tracking via the recording proxy is a **React render-time** feature, driven
 
 ## How tracking relates to re-renders
 
-Putting it together, one update flows like this:
+A flush compares the changed paths with each consumer’s recorded paths. A consumer tracking `user.name` can skip an update to `user.avatar`. A consumer tracking the whole `user` object observes both.
 
-1. A method calls `emit` / `update` / `patch`. The container diffs old vs new state and marks the changed paths.
-2. Changes are coalesced per microtask flush, so several synchronous mutations produce one notification (see [System Events](/docs/core/system-events)).
-3. On flush, each consumer's recorded interest is intersected with the changed paths.
-4. Consumers with a non-empty intersection re-render (React) or have their callback invoked. The rest stay asleep.
-5. On the next render, the proxy re-records the interest from scratch — so if a component conditionally reads different fields, the tracked set adapts automatically.
-
-The practical takeaway: read exactly the state you render, keep state immutable, and BlaC will re-render the minimum. To drive a specific consumer from an explicit derived-value array instead of render-time reads, use the `select` option on `useBloc` (see [Dependency Tracking](/docs/react/dependency-tracking#the-select-escape-hatch)).
+For React examples, including passing objects to child components and choosing `select`, see [Dependency Tracking](/docs/react/dependency-tracking). For the underlying data structures, see [Internals](/docs/guide/internals).
 
 ## See also
 
