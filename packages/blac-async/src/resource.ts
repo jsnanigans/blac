@@ -61,6 +61,7 @@ export function resource<
     host.update((s) => ({ ...s, [key]: next }));
 
   const run = (): Promise<void> => {
+    if (lifetime?.aborted && !host.$blac.disposed) stale = true;
     if (
       host.$blac.disposed ||
       lifetime?.aborted ||

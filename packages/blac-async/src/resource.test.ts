@@ -77,6 +77,16 @@ describe('resource', () => {
     expect(p.calls[1].signal.aborted).toBe(false);
   });
 
+  it('defers a load requested while deactivated to the next activation', () => {
+    const { acquire, release } = setup({ auto: false });
+    const p = acquire();
+    release();
+    void p.r.load();
+    expect(p.calls).toHaveLength(0);
+    acquire('b');
+    expect(p.calls).toHaveLength(1);
+  });
+
   it('stores errors and keeps the previous data', async () => {
     const p = setup().acquire();
     p.calls[0].d.resolve(1);
