@@ -81,6 +81,23 @@ describe('registry edge cases', () => {
     expect(hasInstance(Dep)).toBe(false);
   });
 
+  it('reports the init() error when cleanup after it also throws', () => {
+    class Throws extends Cubit<{ n: number }> {
+      constructor() {
+        super({ n: 0 });
+      }
+      protected override init() {
+        throw new Error('init failed');
+      }
+      override dispose() {
+        super.dispose();
+        throw new Error('dispose failed');
+      }
+    }
+
+    expect(() => acquire(Throws)).toThrow('init failed');
+  });
+
   it('depend() on a static-key class needs no default args', () => {
     class Owner extends Cubit<{ n: number }> {
       keyed = this.depend(Keyed);

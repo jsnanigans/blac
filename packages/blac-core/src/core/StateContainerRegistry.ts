@@ -566,6 +566,8 @@ export class StateContainerRegistry {
     } catch (error) {
       try {
         instance.dispose();
+      } catch {
+        // The init error is the one worth reporting.
       } finally {
         this._releaseEdges(instance);
       }
