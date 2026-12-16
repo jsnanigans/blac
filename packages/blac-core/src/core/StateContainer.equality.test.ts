@@ -74,7 +74,7 @@ describe('StateContainer shallow-equal short-circuit', () => {
     expect(equality).not.toHaveBeenCalled();
 
     c.patch({ count: 1 });
-    c.patch({ count: 1 }, { merge: 'shallow' });
+    c.patch({ label: 'a', count: 1 }, { merge: 'shallow' });
     expect(equality).toHaveBeenCalledTimes(2);
     expect(c.state).toBe(before);
   });

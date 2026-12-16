@@ -685,8 +685,13 @@ export abstract class StateContainer<
       );
     }
     const keys = Object.keys(partial) as Array<keyof S>;
-    if (keys.every((key) => Object.is(partial[key], prev[key]))) return;
-    this.emit({ ...prev, ...partial });
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (!Object.is(partial[key], prev[key])) {
+        this.emit({ ...prev, ...partial });
+        return;
+      }
+    }
   }
 
   private applyState(next: S, source: 'default' | 'hydration'): void {
