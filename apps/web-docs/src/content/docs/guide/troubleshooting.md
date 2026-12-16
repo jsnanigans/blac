@@ -371,7 +371,7 @@ There is no `@tracked` decorator and no `autoTrack` option. Tracking is **automa
 <details>
 <summary>`emit` vs `update` vs `patch`?</summary>
 
-`emit(next)` replaces the whole state; `update(fn)` is `emit(fn(state))`; `patch(partial)` deep-merges a `DeepPartial<S>`. Note the equality check applies to `emit`/`update` only — `patch` filters per-key with its own `Object.is` comparison. A common mistake is calling `emit` with a partial object, which silently drops the missing fields. See [Cubit](/docs/core/cubit).
+`emit(next)` replaces the whole state. Passing a partial object drops the missing fields. `update(fn)` is equivalent to `emit(fn(state))`. Use `patch(partial)` to merge nested fields or `patch(partial, { merge: 'shallow' })` to replace entire top-level values. Both patch modes apply the configured equality check when they produce a new state. See [Cubit](/docs/core/cubit).
 
 </details>
 

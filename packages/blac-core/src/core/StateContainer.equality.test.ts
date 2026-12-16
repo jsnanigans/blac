@@ -63,6 +63,22 @@ describe('StateContainer shallow-equal short-circuit', () => {
     expect(c.state).toEqual({ count: 0, label: 'a' });
   });
 
+  it('checks custom equality only for patches that produce new state', () => {
+    const equality = vi.fn(() => true);
+    configureBlac({ equality });
+    const c = ensure(CounterCubit);
+    const before = c.state;
+
+    c.patch({ count: 0 });
+    c.patch({ count: 0 }, { merge: 'shallow' });
+    expect(equality).not.toHaveBeenCalled();
+
+    c.patch({ count: 1 });
+    c.patch({ count: 1 }, { merge: 'shallow' });
+    expect(equality).toHaveBeenCalledTimes(2);
+    expect(c.state).toBe(before);
+  });
+
   it('per-class @blac equality overrides the global config', async () => {
     const globalEq = vi.fn(() => true);
     const perClassEq = vi.fn(() => false);

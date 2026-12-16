@@ -197,7 +197,7 @@ function release<T extends StateContainerConstructor>(
 
 **Returns:** `void`.
 
-**Behavior.** `release` is **idempotent for an already-dropped ref** — releasing more times than you acquired won't throw, it just no-ops once the count is gone. The `args` you release with **must resolve to the same key** you acquired with; a mismatch leaves the original ref dangling forever. At ref count zero, the instance is disposed synchronously (unless `keepAlive` is set or `forceDispose` is `false`).
+**Behavior.** Releasing a ref you no longer hold is a no-op. The `args` you release with **must resolve to the same key** you acquired with. By default, the last release disposes the instance synchronously if no dependents remain and `keepAlive` is off. Setting `forceDispose: true` disposes it even if other owners remain.
 
 ```ts twoslash
 import { acquire, release } from '@blac/core';
@@ -309,7 +309,9 @@ clearWhere((bloc) => bloc.args?.workspaceId === 'ws-1'); // one workspace
 clearWhere(() => true); // everything, but registered types are kept
 ```
 
-`clearAll()` also forgets registered types; `clearWhere(() => true)` does not.
+The registry remembers each bloc class after its last instance is disposed. This lets plugins enumerate registered types and keeps the class's tracked paths available for reuse. Define the class once and use `args` to distinguish instances. Creating a new class inside each render or request can grow `registeredTypes` and memory even when `totalInstances` returns to zero.
+
+`clearAll()` forgets registered types. `clearWhere(() => true)` keeps them.
 
 :::caution[Disposal ignores ref counts]
 `clear`, `clearAll`, and `clearWhere` dispose instances **regardless of ref count**, ignoring `keepAlive`. Between tests that is exactly what you want (see [Testing core logic](/docs/testing/core)). In app code, use them only at a real boundary where the data must go — sign-out, a workspace or account switch — never to "refresh" state that live components still show.

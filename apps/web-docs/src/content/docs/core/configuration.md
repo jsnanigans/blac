@@ -102,8 +102,8 @@ class FilterCubit extends Cubit<FilterState> {
 }
 ```
 
-:::note[Equality applies to emit/update, not patch]
-The configured equality function gates `emit` and `update` only. `patch` does its own per-key `Object.is` filtering and ignores this function — see [Cubit](/docs/core/cubit) for the difference between the mutation methods.
+:::note[Equality and patch]
+Both patch modes skip unchanged writes before calling the configured equality function. When a patch produces a new state, the same equality check applies as for `emit` and `update`. See [Cubit](/docs/core/cubit).
 :::
 
 ### `{ key: (args) => string }`
@@ -197,7 +197,7 @@ configureBlac({ equality: (a, b) => Object.is(a, b) });
 
 | Option                | Type         | Default             | What it does                                                                                                                      |
 | --------------------- | ------------ | ------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `equality`            | `EqualityFn` | `shallowEqualState` | App-wide default equality for `emit`/`update`; return `true` to skip the emit                                                     |
+| `equality`            | `EqualityFn` | `shallowEqualState` | App-wide equality for new states. Return `true` to skip the emit.                                                                 |
 | `maxInstancesPerType` | `number`     | `100000`            | Max live instances per class before `acquire` throws                                                                              |
 | `maxRefsPerInstance`  | `number`     | `100000`            | Max distinct refs per instance before `acquire` throws                                                                            |
 | `maxEmitsPerSecond`   | `number`     | `1000`              | Dev-only soft limit; real emits/sec per instance before a one-time `console.warn`                                                 |

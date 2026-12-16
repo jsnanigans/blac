@@ -184,11 +184,9 @@ this.patch({ filters: {}, page: 0 }, { merge: 'shallow' });
 
 A shallow patch is `emit({ ...state, ...partial })`, so it goes through `emit`'s equality check and diff. It is a no-op when every given key is `Object.is`-equal, and it throws for array state (use `emit`).
 
-**Behavior.** `patch` deep-merges along plain-object branches and value-filters the result: a path is marked dirty only if its value actually changed. It skips the update entirely if all provided top-level values are already `Object.is`-equal to the current state (a shallow pre-spread no-op check), and `deepMerge` also returns the previous state by reference on a deep no-op.
+If a frequent update already builds a complete replacement for a top-level field, `{ merge: 'shallow' }` avoids walking that field to merge it. Use the default deep patch when you need to keep omitted nested fields. If you already have the entire next state, pass it to `emit` directly.
 
-:::caution[patch ignores the equality function]
-The per-class/global equality function applies to `emit`, `update` and shallow `patch` only. A deep `patch` does its own per-key/per-path `Object.is` filtering instead, so a custom `equality` will not change how `patch` decides what counts as a change.
-:::
+**Equality.** A deep patch preserves unchanged branches by reference. If the merge changes nothing, the state keeps its identity and the custom equality function never runs. When either patch mode produces a new state, `emit` checks the configured equality function before notifying subscribers.
 
 ```ts twoslash
 import { Cubit } from '@blac/core';
