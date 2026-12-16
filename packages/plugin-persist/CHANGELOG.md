@@ -1,5 +1,14 @@
 # @blac/plugin-persist
 
+## 0.0.19
+
+### Patch Changes
+
+- 8f1d2e7: Clearing persisted records waits for saves already in flight.
+- Updated dependencies [acdfaf0]
+- Updated dependencies [8f1d2e7]
+  - @blac/core@2.3.1
+
 ## 0.0.18
 
 ### Patch Changes

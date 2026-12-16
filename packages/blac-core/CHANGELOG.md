@@ -1,5 +1,12 @@
 # @blac/core
 
+## 2.3.1
+
+### Patch Changes
+
+- acdfaf0: Reduce the cost of checking for unchanged fields in `patch(partial, { merge: 'shallow' })`. Changed patches still go through `emit` and the configured equality check.
+- 8f1d2e7: Test scopes report the original test failure instead of teardown leak errors, `init()` errors are no longer masked by cleanup errors, and `keep` accepts instances created under an explicit key.
+
 ## 2.3.0
 
 ### Minor Changes

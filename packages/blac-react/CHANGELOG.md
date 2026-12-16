@@ -1,5 +1,15 @@
 # @blac/react
 
+## 2.2.1
+
+### Patch Changes
+
+- 9fd9e34: Refresh `useBloc` when React restores a hidden `Activity` tree after the bloc or a tracked dependency changed while subscriptions were disconnected.
+- a447caa: Reduce the memory retained by `useBloc` in automatic tracking and select mode. Hooks reuse subscription and ownership data, create dependency callbacks on demand and release render captures when there are no dependencies to replay.
+- Updated dependencies [acdfaf0]
+- Updated dependencies [8f1d2e7]
+  - @blac/core@2.3.1
+
 ## 2.2.0
 
 ### Minor Changes
