@@ -135,13 +135,16 @@ derived seed to shuffle library order. Workload order rotates across rounds
 and matches across libraries. Use the same seed and machine for paired
 experiments. The header records the Git revision, dirty flag and lockfile SHA-256.
 
-All rows render one span with a numeric value. Blac uses an acquired store
-through unmount, drains deferred releases and releases the final owner.
+All rows render one span with a numeric value. Each adapter creates its own
+initial state so shared callbacks cannot retain an unused input list.
+Blac keeps an external owner through unmount, drains deferred releases and
+then releases the final owner.
 The Cubit class stays stable across cycles so its shared path cache warms up.
-Jotai uses either selectAtom or individual row atoms, with a separate
-unrelated atom in both cases. MobX, Valtio and Redux Toolkit use
-mutations through their respective APIs. Other list adapters copy the array.
-The comparison includes the cost of each update strategy.
+Jotai memoizes each derived `selectAtom` in the list variant. The row variant
+reads prebuilt atoms directly. Both use a separate unrelated atom.
+MobX, Valtio and Redux Toolkit use mutations through their respective APIs.
+Other list adapters copy the array. The comparison includes the cost of each
+update strategy.
 
 - Each timing page records cold setup and first mount after module loading,
   checks exact render counts and DOM values in a separate validation pass,

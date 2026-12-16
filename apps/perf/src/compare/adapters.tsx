@@ -52,25 +52,30 @@ class List extends Cubit<State, State> {
   }
 }
 
+function initialState(size: number): State {
+  return { items: Array.from({ length: size }, () => ({ v: 0 })), other: 0 };
+}
+
 export function createAdapter(
   lib: string,
   size: number,
   count?: (i: number) => void,
 ): Adapter {
-  const items = Array.from({ length: size }, () => ({ v: 0 }));
-  const initial = { items, other: 0 };
   const cell = (i: number, v: number) => {
     count?.(i);
     return <span>{v}</span>;
   };
   switch (lib) {
-    case 'none':
+    case 'none': {
+      const { items } = initialState(size);
       return {
         Row: memo(({ i }: Props) => cell(i, items[i].v)),
         write: () => {},
       };
+    }
     case 'blac':
     case 'blac-select': {
+      const initial = initialState(size);
       const store = acquire(List, { args: initial, refId: 'bench' });
       return {
         Row: memo(({ i }: Props) => {
@@ -91,7 +96,7 @@ export function createAdapter(
       };
     }
     case 'zustand': {
-      const useStore = create(() => initial);
+      const useStore = create(() => initialState(size));
       return {
         Row: memo(({ i }: Props) =>
           cell(
@@ -108,7 +113,7 @@ export function createAdapter(
     case 'rtk': {
       const slice = createSlice({
         name: 'rows',
-        initialState: initial,
+        initialState: initialState(size),
         reducers: {
           write: (s, a: PayloadAction<Change>) => mutate(s, a.payload),
         },
@@ -125,39 +130,45 @@ export function createAdapter(
         wrap: (children) => <Provider store={store}>{children}</Provider>,
       };
     }
-    case 'jotai':
-    case 'jotai-rows': {
+    case 'jotai': {
       const store = createStore();
       const other = atom(0);
-      const list = atom(items);
-      const rows = lib === 'jotai-rows' ? items.map((it) => atom(it.v)) : null;
-      const batch = atom(null, (_, set, c: Change) => {
-        if (rows) for (const i of c.ids) set(rows[i], c.value);
-      });
+      const list = atom(initialState(size).items);
       return {
         Row: memo(({ i }: Props) => {
-          const a = useMemo(
-            () => (rows ? rows[i] : selectAtom(list, (s) => s[i].v)),
-            [i],
-          );
+          const a = useMemo(() => selectAtom(list, (s) => s[i].v), [i]);
           return cell(i, useAtomValue(a, { store }));
         }),
         write: (c) => {
-          if (!c.ids.length) store.set(other, c.value);
-          else if (rows) store.set(batch, c);
-          else store.set(list, (s) => replace(s, c));
+          if (c.ids.length) store.set(list, (s) => replace(s, c));
+          else store.set(other, c.value);
+        },
+      };
+    }
+    case 'jotai-rows': {
+      const store = createStore();
+      const other = atom(0);
+      const rows = Array.from({ length: size }, () => atom(0));
+      const batch = atom(null, (_, set, c: Change) => {
+        for (const i of c.ids) set(rows[i], c.value);
+      });
+      return {
+        Row: memo(({ i }: Props) => cell(i, useAtomValue(rows[i], { store }))),
+        write: (c) => {
+          if (c.ids.length) store.set(batch, c);
+          else store.set(other, c.value);
         },
       };
     }
     case 'mobx': {
-      const state = makeAutoObservable(initial);
+      const state = makeAutoObservable(initialState(size));
       return {
         Row: observer(({ i }: Props) => cell(i, state.items[i].v)),
         write: (c) => runInAction(() => mutate(state, c)),
       };
     }
     case 'valtio': {
-      const state = proxy(initial);
+      const state = proxy(initialState(size));
       return {
         Row: memo(({ i }: Props) => cell(i, useSnapshot(state).items[i].v)),
         write: (c) => mutate(state, c),
