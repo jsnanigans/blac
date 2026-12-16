@@ -57,20 +57,21 @@ export function mutation<
     try {
       const data = await fn(input, host.args as A);
       const result = { status: 'success', data } as const;
-      if (host.$blac.disposed) return result;
-      if (request === latest) set(result);
+      const live = !host.$blac.disposed;
+      if (live && request === latest) set(result);
+      // Invalidation reaches other containers, so it runs even after disposal.
       if (invalidates)
         invalidate(
           invalidates(input, data, host.args as A),
           host.$blac.registry,
         );
-      if (success && request === latest)
+      if (live && success && request === latest)
         getAsyncConfig().onSuccess?.(success, { ...ctx, data });
       return result;
     } catch (error) {
       const result = { status: 'error', error } as const;
-      if (host.$blac.disposed) return result;
       rollback?.();
+      if (host.$blac.disposed) return result;
       if (request === latest) {
         set(result);
         reportError(error, ctx, onError);

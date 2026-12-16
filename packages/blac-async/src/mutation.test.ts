@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test';
 import { Cubit, StateContainerRegistry } from '@blac/core';
 import { mutation } from './mutation';
 import { resource } from './resource';
-import { deferred } from './testUtils';
+import { deferred, probe } from './testUtils';
 import { idle, type AsyncState } from './types';
 
 class Prefs extends Cubit<{
@@ -25,6 +25,30 @@ class Prefs extends Cubit<{
 
 const make = () =>
   new StateContainerRegistry().acquire(Prefs, 'k', { refId: 'a' });
+
+const Tagged = probe({ tags: () => ['list'] });
+
+const dialogFor = (target: InstanceType<typeof Tagged>) =>
+  class Dialog extends Cubit<{ save: AsyncState<number> }> {
+    constructor() {
+      super({ save: idle() });
+    }
+    put = vi.fn<(v: number) => Promise<number>>();
+    save = mutation(this, 'save', (v: number) => this.put(v), {
+      invalidates: () => ['list'],
+      optimistic: { target: target.r, apply: () => -1 },
+    });
+  };
+
+const withDialog = async () => {
+  const registry = new StateContainerRegistry();
+  const list = registry.acquire(Tagged, 'k', { refId: 'a' });
+  void list.r.load();
+  list.calls[0].d.resolve(1);
+  await list.r.load();
+  const dialog = registry.acquire(dialogFor(list), 'd', { refId: 'a' });
+  return { list, dialog };
+};
 
 describe('mutation', () => {
   it('keeps the most recent result when an older call fails later', async () => {
@@ -60,6 +84,25 @@ describe('mutation', () => {
     p.dispose();
     await request;
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('invalidates tags after success even when the host was disposed', async () => {
+    const { list, dialog } = await withDialog();
+    dialog.put.mockResolvedValue(2);
+    const request = dialog.save(2);
+    dialog.dispose();
+    await request;
+    expect(list.calls).toHaveLength(2);
+  });
+
+  it('rolls back an optimistic write on another host after disposal', async () => {
+    const { list, dialog } = await withDialog();
+    dialog.put.mockRejectedValue(new Error('no'));
+    const request = dialog.save(2);
+    expect(list.state.slot.data).toBe(-1);
+    dialog.dispose();
+    await request;
+    expect(list.state.slot).toEqual({ status: 'success', data: 1 });
   });
 
   it('resolves the settled state, also for void results', async () => {
