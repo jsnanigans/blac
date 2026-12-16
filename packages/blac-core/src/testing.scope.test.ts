@@ -29,6 +29,29 @@ class Counter extends Cubit<{ n: number }> {
 }
 
 describe('test scopes', () => {
+  it('reports the original failure over leak errors on teardown', async () => {
+    const previous = getRegistry();
+    expect(() =>
+      withTestScope(
+        () => {
+          acquire(Counter);
+          throw new Error('real failure');
+        },
+        { checkLeaks: 'owners' },
+      ),
+    ).toThrow('real failure');
+    await expect(
+      withTestScope(
+        async () => {
+          acquire(Counter);
+          throw new Error('real async failure');
+        },
+        { checkLeaks: 'owners' },
+      ),
+    ).rejects.toThrow('real async failure');
+    expect(getRegistry()).toBe(previous);
+  });
+
   it('restores a borrowed override and cleans up temporary owners on return or failure', async () => {
     class Other extends Counter {}
     await withTestScope(async (outer) => {
@@ -148,6 +171,15 @@ describe('test scopes', () => {
       expect(singleton.state.n).toBe(1);
     });
   });
+  it('keeps an instance created under an explicit key', () => {
+    withTestScope(() => {
+      const named = getRegistry().ensure(Counter, 'named');
+      const scope = startTestScope({ keep: [named] });
+      expect(getRegistry().ensure(Counter, 'named')).toBe(named);
+      scope.dispose();
+    });
+  });
+
   it('restores the previous registry and disposes keepAlive instances on rejection', async () => {
     const outer = getRegistry();
     const closed = vi.fn();

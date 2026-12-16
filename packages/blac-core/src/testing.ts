@@ -50,8 +50,7 @@ export function withTestRegistry<T>(
         },
         (error) => {
           setRegistry(previous);
-          testRegistry.destroy();
-          throw error;
+          return rethrowAfter(error, () => testRegistry.destroy());
         },
       ) as T;
     }
@@ -59,9 +58,18 @@ export function withTestRegistry<T>(
     return result;
   } catch (error) {
     setRegistry(previous);
-    testRegistry.destroy();
-    throw error;
+    return rethrowAfter(error, () => testRegistry.destroy());
   }
+}
+
+/** Runs teardown after a failure, keeping the original error over teardown errors. */
+function rethrowAfter(error: unknown, teardown: () => void): never {
+  try {
+    teardown();
+  } catch {
+    // Leaks are expected after a failure; the original error explains them.
+  }
+  throw error;
 }
 
 type TestContainer = StateContainer<any, any, any>;
@@ -154,11 +162,13 @@ export function startTestScope(options: TestScopeOptions = {}): TestScope {
     for (const instance of options.keep ?? []) {
       if (kept.has(instance)) continue;
       const Type = instance.constructor as StateContainerConstructor;
-      const key = resolveInstanceKey(Type, instance.args);
-      const entry = previous.getInstancesMap(Type).get(key);
+      // Found by identity: the instance may live under an explicit key.
+      const entry = [...previous.getInstancesMap(Type).values()].find(
+        (e) => e.instance === instance,
+      );
       if (
+        !entry ||
         instance.$blac.disposed ||
-        entry?.instance !== instance ||
         instance.$blac.registry !== previous ||
         entry.refs.size ||
         entry.dependents?.size
@@ -172,7 +182,7 @@ export function startTestScope(options: TestScopeOptions = {}): TestScope {
         state: instance.state,
         subscribers: instance.consumerCount,
       });
-      registry[INSERT_INSTANCE](Type, key, instance, new Map(), true);
+      registry[INSERT_INSTANCE](Type, entry.key, instance, new Map(), true);
     }
   } catch (error) {
     registry.destroy();
@@ -259,10 +269,16 @@ export function withTestScope<T>(
   let result: T;
   try {
     result = fn(scope.registry);
-    if (result instanceof Promise) return result.finally(scope.dispose) as T;
+    if (result instanceof Promise)
+      return result.then(
+        (value) => {
+          scope.dispose();
+          return value;
+        },
+        (error) => rethrowAfter(error, scope.dispose),
+      ) as T;
   } catch (error) {
-    scope.dispose();
-    throw error;
+    rethrowAfter(error, scope.dispose);
   }
   scope.dispose();
   return result;
