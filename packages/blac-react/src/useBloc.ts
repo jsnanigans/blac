@@ -331,6 +331,8 @@ function createConsumer(): Consumer {
     committedSelection: null,
     subscribe: (onStoreChange) => {
       consumer.notify = onStoreChange;
+      // Replayed layout effects can bump the snapshot before React resubscribes.
+      if (consumer.version !== 0) onStoreChange();
       return () => {
         consumer.notify = noop;
       };

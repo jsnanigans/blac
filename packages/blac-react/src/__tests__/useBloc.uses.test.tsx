@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vite-plus/test';
-import { StrictMode } from 'react';
+import { Activity, StrictMode } from 'react';
 import { render, act, screen } from '@testing-library/react';
-import { Cubit, StateContainer, ensure } from '@blac/core';
+import { Cubit, StateContainer, acquire, ensure, release } from '@blac/core';
 import { useBloc } from '../useBloc';
 import { blacTestSetup } from '@blac/core/testing';
 import type { Consumer, PathSet } from '@dirtytalk/structural';
@@ -40,6 +40,32 @@ describe('useBloc — useSyncExternalStore', () => {
     });
 
     expect(screen.getByTestId('count').textContent).toBe('1');
+  });
+
+  it('catches up when Activity restores a child after a props-only render', async () => {
+    const bloc = acquire(CounterBloc, { refId: 'external' });
+    function Count({ label }: { label: string }) {
+      const [state] = useBloc(CounterBloc);
+      return (
+        <span>
+          {label}
+          {state.count}
+        </span>
+      );
+    }
+
+    const child = <Count label="B" />;
+    const { container, rerender } = render(
+      <Activity>
+        <Count label="A" />
+      </Activity>,
+    );
+    rerender(<Activity>{child}</Activity>);
+    rerender(<Activity mode="hidden">{child}</Activity>);
+    await act(async () => bloc.increment());
+    rerender(<Activity>{child}</Activity>);
+    expect(container.textContent).toBe('B1');
+    release(CounterBloc, { refId: 'external' });
   });
 
   it('pairs subscribe with unsubscribe under StrictMode', async () => {
