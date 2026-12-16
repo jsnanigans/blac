@@ -247,17 +247,17 @@ describe('useBloc with Proxy Tracking', () => {
 
     expect(screen.getByTestId('name').textContent).toBe('John');
 
-    await act(async () => {
-      bloc.updateUserName('StrictModeTest');
-    });
-    expect(screen.getByTestId('name').textContent).toBe('StrictModeTest');
-
+    // Check the replayed subscription before another render can replace it.
     const before = renderCount;
-    // Update an unaccessed branch.
     await act(async () => {
       bloc.updateTheme('dark');
     });
     expect(renderCount).toBe(before);
+
+    await act(async () => {
+      bloc.updateUserName('StrictModeTest');
+    });
+    expect(screen.getByTestId('name').textContent).toBe('StrictModeTest');
   });
 
   it('should update tracked paths when conditional rendering changes', async () => {

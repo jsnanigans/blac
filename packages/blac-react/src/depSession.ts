@@ -47,7 +47,6 @@ interface RenderCleanup {
 }
 
 interface DepSub {
-  paths: PathSet;
   consumer: Consumer;
   /** A dep disposed from outside re-renders the consumer onto its successor. */
   offDispose: () => void;
@@ -225,12 +224,12 @@ export class DepSession {
   private subs: Map<StateContainer, DepSub> | null = null;
   private proxyCaches: WeakMap<StateContainer, ProxyCache> | null = null;
   constructor(
-    private readonly consumerId: string,
+    private readonly primaryRefId: string,
     private readonly onChange: () => void,
   ) {}
 
   private get refId(): string {
-    return `useBloc@${this.consumerId}:dep`;
+    return `${this.primaryRefId}:dep`;
   }
 
   getProxyCache(dep: StateContainer): ProxyCache {
@@ -275,9 +274,8 @@ export class DepSession {
       }
       const existing = subs?.get(dep);
       if (existing) {
-        if (!pathSetEquals(existing.paths, entry.paths)) {
+        if (!pathSetEquals(existing.consumer.paths, entry.paths)) {
           existing.consumer.setPaths(entry.paths);
-          existing.paths = entry.paths;
         }
         if (dep.state !== entry.renderedState) {
           needsRetry = true;
@@ -305,7 +303,6 @@ export class DepSession {
       consumer.setPaths(entry.paths);
       (this.subs ??= new Map()).set(dep, {
         consumer,
-        paths: entry.paths,
         offDispose: dep[ON_DISPOSE](() => {
           if (!registry.destroyed) this.onChange();
         }),

@@ -11,7 +11,6 @@ import {
 } from '@blac/core';
 import {
   ALL_PATHS,
-  emptyPathSet,
   pathSetEquals,
   trackRender,
   ProxyCache,
@@ -111,7 +110,7 @@ export function useBloc<
   const instanceKey =
     isIsolatedClass(BlocClass) &&
     !registry.getInstancesMap(BlocClass).get(sharedKey)?.override
-      ? `${sharedKey}#${consumer.id}`
+      ? `${sharedKey}#useBloc-${consumer.id}`
       : sharedKey;
 
   useSyncExternalStore(
@@ -126,9 +125,9 @@ export function useBloc<
   const canReuseOwned =
     consumer.ownedBloc !== null &&
     !consumer.ownedBloc.$blac.disposed &&
-    consumer.ownedClass === BlocClass &&
-    consumer.ownedKey === instanceKey &&
-    consumer.ownedRegistry === registry;
+    consumer.owned?.BlocClass === BlocClass &&
+    consumer.owned.instanceKey === instanceKey &&
+    consumer.owned.registry === registry;
 
   const container = canReuseOwned
     ? (consumer.ownedBloc as StateContainer)
@@ -188,6 +187,7 @@ export function useBloc<
     renderedState: rawState,
     select: select as ((state: any, bloc: any) => unknown[]) | undefined,
     selection,
+    paths: ALL_PATHS,
     renderDeps,
     onMount: options?.onMount,
     onUnmount: options?.onUnmount,
@@ -206,8 +206,6 @@ export function useBloc<
 
 const noop = (): void => {};
 
-// Initial `interest`; never mutated in place.
-const NO_PATHS: PathSet = emptyPathSet();
 const NO_DEPS: [] = [];
 
 class PrimaryBinding {
@@ -223,31 +221,35 @@ class PrimaryBinding {
     private readonly consumer: Consumer,
     private readonly registry: StateContainerRegistry,
   ) {
-    this.trackedBloc = buildTrackedProxy(
-      container,
-      this,
-      this.onDepHandle,
-      () => this.activeSession?.watchAll(container),
-    );
+    this.trackedBloc = buildTrackedProxy(container, this);
+  }
+
+  onMethodCall(): void {
+    this.activeSession?.watchAll(this.container);
+  }
+
+  private depHandler?: (handle: object) => DepHandleLike;
+
+  get onDepHandle(): (handle: object) => DepHandleLike {
+    return (this.depHandler ??= this.wrapHandle.bind(this));
   }
 
   getDepProxy(dep: StateContainer): DepProxyEntry {
     const proxies = (this.depProxies ??= new WeakMap());
     let entry = proxies.get(dep);
     if (!entry) {
-      const trackedRef = { current: null };
-      entry = {
-        trackedRef,
-        proxy: buildTrackedProxy(dep, trackedRef, this.onDepHandle, () =>
-          this.activeSession?.watchAll(dep),
-        ),
+      const trackedRef = {
+        current: null,
+        onDepHandle: this.onDepHandle,
+        onMethodCall: () => this.activeSession?.watchAll(dep),
       };
+      entry = { trackedRef, proxy: buildTrackedProxy(dep, trackedRef) };
       proxies.set(dep, entry);
     }
     return entry;
   }
 
-  private readonly onDepHandle = (handle: object): DepHandleLike => {
+  private wrapHandle(handle: object): DepHandleLike {
     const wrappers = (this.depWrappers ??= new WeakMap());
     let wrapper = wrappers.get(handle);
     if (!wrapper) {
@@ -255,13 +257,15 @@ class PrimaryBinding {
       wrapper = makeDepWrapper(
         handle as DepHandleLike,
         this.registry,
-        (consumer.deps ??= new DepSession(consumer.id, consumer.bump)),
+        (consumer.deps ??= new DepSession(consumer.primaryRefId, () =>
+          bump(consumer),
+        )),
         this,
       );
       wrappers.set(handle, wrapper);
     }
     return wrapper;
-  };
+  }
 }
 
 interface RenderPlan {
@@ -274,6 +278,7 @@ interface RenderPlan {
   renderedState: unknown;
   select: ((state: any, bloc: any) => unknown[]) | undefined;
   selection: unknown[] | null;
+  paths: PathSet;
   renderDeps: RenderDepCapture | null;
   onMount: ((bloc: any) => void) | undefined;
   onUnmount: ((bloc: any) => void) | undefined;
@@ -284,7 +289,7 @@ interface RenderPlan {
  * Render attempts never mutate committed subscription or ownership fields here.
  */
 interface Consumer {
-  id: string;
+  id: number;
   primaryRefId: string;
   bindings: PrimaryBinding | WeakMap<StateContainer, PrimaryBinding> | null;
   committedRegistry: StateContainerRegistry | null;
@@ -295,33 +300,30 @@ interface Consumer {
   version: number;
   /** `noop` until uSES subscribes. */
   notify: () => void;
-  unlisten: () => void;
-  bump: () => void;
   getSnapshot: () => number;
   onChange: () => void;
   onDisposed: () => void;
   offDispose: (() => void) | null;
   mount: () => () => void;
-  /** The committed `paths`, or `ALL_PATHS` in select mode. */
-  interest: PathSet;
   /** `null` until the first commit and after unmount. */
   subscription: PathConsumer | null;
   subscribedTo: StateContainer | null;
   deps: DepSession | null;
-  // The instance the consumer holds a ref on, claimed at commit so acquire
-  // and release pair exactly.
-  ownedClass: StateContainerConstructor | null;
-  ownedKey: string;
-  ownedRegistry: StateContainerRegistry | null;
+  // The claimed instance can differ from the one rendered if it was disposed.
+  owned: RenderPlan | null;
   ownedBloc: StateContainer | null;
-  ownedOnUnmount: ((bloc: any) => void) | undefined;
+}
+
+function bump(consumer: Consumer): void {
+  consumer.version++;
+  consumer.notify();
 }
 
 function createConsumer(): Consumer {
-  const id = `useBloc-${nextConsumerId++}`;
+  const id = nextConsumerId++;
   const consumer: Consumer = {
     id,
-    primaryRefId: `useBloc@${id}`,
+    primaryRefId: `useBloc@useBloc-${id}`,
     bindings: null,
     committedRegistry: null,
     committedBinding: null,
@@ -329,52 +331,44 @@ function createConsumer(): Consumer {
     committedSelection: null,
     subscribe: (onStoreChange) => {
       consumer.notify = onStoreChange;
-      return consumer.unlisten;
+      return () => {
+        consumer.notify = noop;
+      };
     },
     version: 0,
     notify: noop,
-    unlisten: () => {
-      consumer.notify = noop;
-    },
-    bump: () => {
-      consumer.version++;
-      consumer.notify();
-    },
     getSnapshot: () => consumer.version,
     onChange: () => onChange(consumer),
     onDisposed: () => {
       // Nothing to rebind to once the whole registry is gone.
       if (consumer.committedRegistry?.destroyed) return;
-      consumer.bump();
+      bump(consumer);
     },
     offDispose: null,
-    mount: () => teardown,
-    interest: NO_PATHS,
+    mount: () => () => teardown(consumer),
     subscription: null,
     subscribedTo: null,
     deps: null,
-    ownedClass: null,
-    ownedKey: '',
-    ownedRegistry: null,
+    owned: null,
     ownedBloc: null,
-    ownedOnUnmount: undefined,
-  };
-  const teardown = (): void => {
-    try {
-      release(consumer);
-    } finally {
-      try {
-        detach(consumer);
-      } finally {
-        try {
-          consumer.deps?.dispose();
-        } finally {
-          finishTracking(consumer.committedBinding);
-        }
-      }
-    }
   };
   return consumer;
+}
+
+function teardown(consumer: Consumer): void {
+  try {
+    release(consumer);
+  } finally {
+    try {
+      detach(consumer);
+    } finally {
+      try {
+        consumer.deps?.dispose();
+      } finally {
+        finishTracking(consumer.committedBinding);
+      }
+    }
+  }
 }
 
 function finishTracking(
@@ -416,21 +410,25 @@ function getOrCreateBinding(
   return binding;
 }
 
-/** Subscribe to the bound container. @returns true if it was not already. */
+/** Update the current subscription or attach to a new container. */
 function attach(
   consumer: Consumer,
   container: StateContainer,
   interest: PathSet,
-): boolean {
-  if (consumer.subscribedTo === container) return false;
+): void {
+  const current = consumer.subscription;
+  if (current && consumer.subscribedTo === container) {
+    if (current.paths !== interest && !pathSetEquals(current.paths, interest)) {
+      current.setPaths(interest);
+    }
+    return;
+  }
   detach(consumer);
   const subscription = container.consume(consumer.onChange);
   subscription.setPaths(interest);
-  consumer.interest = interest;
   consumer.subscription = subscription;
   consumer.subscribedTo = container;
   consumer.offDispose = container[ON_DISPOSE](consumer.onDisposed);
-  return true;
 }
 
 function detach(consumer: Consumer): void {
@@ -452,7 +450,7 @@ function onChange(consumer: Consumer): void {
     if (prev !== null && shallowArrayEqual(prev, next)) return;
     consumer.committedSelection = next;
   }
-  consumer.bump();
+  bump(consumer);
 }
 
 function claim(consumer: Consumer, plan: RenderPlan): StateContainer {
@@ -460,11 +458,11 @@ function claim(consumer: Consumer, plan: RenderPlan): StateContainer {
   // The instance too: after an outside dispose the same key holds a new one.
   if (
     consumer.ownedBloc === plan.container &&
-    consumer.ownedClass === BlocClass &&
-    consumer.ownedKey === instanceKey &&
-    consumer.ownedRegistry === registry
+    consumer.owned?.BlocClass === BlocClass &&
+    consumer.owned.instanceKey === instanceKey &&
+    consumer.owned.registry === registry
   ) {
-    consumer.ownedOnUnmount = plan.onUnmount;
+    consumer.owned = plan;
     return plan.container;
   }
   release(consumer);
@@ -474,35 +472,27 @@ function claim(consumer: Consumer, plan: RenderPlan): StateContainer {
     refId: consumer.primaryRefId,
     args: plan.effectiveArgs as ExtractArgs<StateContainerConstructor>,
   });
-  consumer.ownedClass = BlocClass;
-  consumer.ownedKey = instanceKey;
-  consumer.ownedRegistry = registry;
+  consumer.owned = plan;
   consumer.ownedBloc = live;
-  consumer.ownedOnUnmount = plan.onUnmount;
   plan.onMount?.(live);
   return live;
 }
 
 function release(consumer: Consumer): void {
-  const { ownedClass, ownedKey, ownedRegistry, ownedBloc, ownedOnUnmount } =
-    consumer;
-  if (ownedClass === null || ownedRegistry === null || ownedBloc === null) {
-    return;
-  }
-  consumer.ownedClass = null;
-  consumer.ownedKey = '';
-  consumer.ownedRegistry = null;
+  const { owned, ownedBloc } = consumer;
+  if (!owned || !ownedBloc) return;
+  const { registry, BlocClass, instanceKey, onUnmount } = owned;
+  consumer.owned = null;
   consumer.ownedBloc = null;
-  consumer.ownedOnUnmount = undefined;
   // Before release, so the bloc is still alive in the callback; always defer
   // release even if `onUnmount` throws.
   try {
-    ownedOnUnmount?.(ownedBloc);
+    onUnmount?.(ownedBloc);
   } finally {
     deferRelease(
-      ownedRegistry,
-      ownedClass,
-      ownedKey,
+      registry,
+      BlocClass,
+      instanceKey,
       consumer.primaryRefId,
       ownedBloc,
     );
@@ -510,7 +500,11 @@ function release(consumer: Consumer): void {
 }
 
 function commit(consumer: Consumer, plan: RenderPlan): void {
-  finishTracking(plan.binding, plan.renderDeps ?? undefined);
+  const { renderDeps } = plan;
+  finishTracking(
+    plan.binding,
+    plan.select ? plan.binding.activeSession : renderDeps,
+  );
 
   const live = claim(consumer, plan);
 
@@ -527,11 +521,14 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
     return;
   }
 
+  if (renderDeps) {
+    plan.paths = renderDeps.settle();
+    // StrictMode can replay this commit. With no dependencies, paths suffice.
+    if (!renderDeps.first) plan.renderDeps = null;
+  }
+  attach(consumer, live, plan.paths);
+
   if (plan.select) {
-    const attached = attach(consumer, live, ALL_PATHS);
-    if (!attached && consumer.interest !== ALL_PATHS) {
-      setInterest(consumer, ALL_PATHS);
-    }
     // Drop any obsolete auto-tracked dep subscriptions and read-memory caches.
     consumer.deps?.clear();
     plan.binding.proxyCache = null;
@@ -542,22 +539,10 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
     return;
   }
 
-  const renderDeps = plan.renderDeps;
-  if (renderDeps === null) return;
-
-  const primaryPaths = renderDeps.settle();
-  const attached = attach(consumer, live, primaryPaths);
-  if (!attached && !pathSetEquals(consumer.interest, primaryPaths)) {
-    setInterest(consumer, primaryPaths);
-  }
-  const staleDeps = consumer.deps?.reconcile(plan.registry, renderDeps);
-  if (staleDeps || live.state !== plan.renderedState) consumer.bump();
+  const staleDeps =
+    renderDeps && consumer.deps?.reconcile(plan.registry, renderDeps);
+  if (staleDeps || live.state !== plan.renderedState) bump(consumer);
 }
-
-const setInterest = (consumer: Consumer, interest: PathSet): void => {
-  consumer.interest = interest;
-  consumer.subscription?.setPaths(interest);
-};
 
 const shallowArrayEqual = (a: unknown[], b: unknown[]): boolean => {
   if (a === b) return true;

@@ -1,6 +1,12 @@
 import { DEP_BRAND, WITH_TRACKED_STATE } from '@blac/core/internal';
 import { raw } from '@dirtytalk/structural';
 
+interface TrackedRef {
+  readonly current: unknown;
+  readonly onDepHandle?: (handle: object) => unknown;
+  onMethodCall?(): void;
+}
+
 interface TrackedStateTarget {
   state: unknown;
   [WITH_TRACKED_STATE]<R>(
@@ -54,9 +60,7 @@ class BlocHandler implements ProxyHandler<object> {
   constructor(
     private readonly getters: Map<string | symbol, Getter>,
     private readonly tracksState: boolean,
-    private readonly trackedStateRef: { current: unknown },
-    private readonly onDepHandle: ((handle: object) => unknown) | undefined,
-    private readonly onMethodCall?: () => void,
+    private readonly trackedStateRef: TrackedRef,
   ) {}
 
   get(target: object, key: string | symbol): unknown {
@@ -74,7 +78,7 @@ class BlocHandler implements ProxyHandler<object> {
           : (target as TrackedStateTarget)[WITH_TRACKED_STATE](
               tracked,
               getter,
-              this.onDepHandle,
+              this.trackedStateRef.onDepHandle,
             ),
       );
     }
@@ -88,10 +92,10 @@ class BlocHandler implements ProxyHandler<object> {
       this.boundMethods ??= new Map();
       let cached = this.boundMethods.get(key);
       if (cached === undefined || cached.fn !== fn) {
-        const onCall = this.onMethodCall;
-        const bound: Method = onCall
+        const ref = this.trackedStateRef;
+        const bound: Method = ref.onMethodCall
           ? (...args) => {
-              onCall();
+              ref.onMethodCall?.();
               return fn.apply(target, args);
             }
           : fn.bind(target);
@@ -109,12 +113,12 @@ class BlocHandler implements ProxyHandler<object> {
 
   private wrapDepHandle(value: unknown): unknown {
     if (
-      this.onDepHandle !== undefined &&
       (typeof value === 'function' || typeof value === 'object') &&
       value !== null &&
-      (value as Record<symbol, unknown>)[DEP_BRAND] !== undefined
+      (value as Record<symbol, unknown>)[DEP_BRAND] !== undefined &&
+      this.trackedStateRef.onDepHandle !== undefined
     ) {
-      return this.onDepHandle(value as object);
+      return this.trackedStateRef.onDepHandle(value as object);
     }
     return value;
   }
@@ -129,18 +133,11 @@ class BlocHandler implements ProxyHandler<object> {
  * report the render's tracking proxy for the call's duration; nested getter
  * chains stay tracked because the override remains set.
  *
- * One allocation per bloc acquisition (inside `useMemo`), so the proxy is
- * stable across renders.
- *
- * @param onDepHandle - Invoked when a read returns a branded dep handle;
- *   returns the value (the session-bound wrapper) to expose in its place.
- *   Must cache wrappers per handle to avoid re-allocation.
+ * A binding keeps the proxy and its method identities stable across renders.
  */
 export function buildTrackedProxy<T extends object>(
   instance: T,
-  trackedStateRef: { current: unknown },
-  onDepHandle?: (handle: object) => unknown,
-  onMethodCall?: () => void,
+  trackedStateRef: TrackedRef,
 ): T {
   // Both string- and symbol-keyed prototype getters (excluding
   // Object.prototype). Arrow-function class properties are own values, not
@@ -149,8 +146,6 @@ export function buildTrackedProxy<T extends object>(
     collectGetters(Object.getPrototypeOf(instance) as object),
     supportsTrackedState(instance),
     trackedStateRef,
-    onDepHandle,
-    onMethodCall,
   );
   return new Proxy(instance, handler as ProxyHandler<T>);
 }
