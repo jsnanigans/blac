@@ -32,7 +32,12 @@
     "@types/react": "^19.2.15",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
+    "jotai": "3.1.0",
+    "mobx": "7.1.8",
+    "mobx-react-lite": "5.1.4",
+    "playwright-core": "1.58.2",
     "typescript": "catalog:",
+    "valtio": "2.3.2",
     "vite-plus": "catalog:"
   }
 }

@@ -12,7 +12,14 @@ const isolated = {
   'Cross-Origin-Embedder-Policy': 'require-corp',
 };
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  build:
+    mode === 'compare'
+      ? {
+          rolldownOptions: { input: path.resolve(__dirname, 'compare.html') },
+          outDir: 'dist/compare',
+        }
+      : {},
   plugins: [react()],
   resolve: {
     alias: [
@@ -20,9 +27,13 @@ export default defineConfig({
       { find: '@blac/core', replacement: src('blac-core') },
       { find: '@blac/react', replacement: src('blac-react') },
       // The profiling build keeps React.Profiler timings in production.
-      { find: /^react-dom\/client$/, replacement: 'react-dom/profiling' },
+      ...(mode === 'compare'
+        ? []
+        : [
+            { find: /^react-dom\/client$/, replacement: 'react-dom/profiling' },
+          ]),
     ],
   },
   server: { port: 3001, headers: isolated },
   preview: { port: 3001, headers: isolated },
-});
+}));

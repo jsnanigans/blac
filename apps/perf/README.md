@@ -115,3 +115,50 @@ covered; before re-adding a removed one, read why it went:
 2. Register them in `src/libraries/registry.ts`.
 3. Make each op do the same work as the other libraries' versions, written in
    that library's idiomatic style. If no equivalent exists, leave the op out.
+
+## Automated Chrome comparison
+
+Run from `apps/perf` with Chrome installed. The runner builds production React
+without the dashboard profiler, starts a loopback preview and prints the path
+to a new JSONL file. Use a fresh output path for each run.
+
+```sh
+OUT=/tmp/blac-run.jsonl node compare.mjs
+node compare-report.mjs /tmp/blac-run.jsonl
+```
+
+Defaults are `SEED=42 ROUNDS=7 SAMPLES=20 CYCLES=3 ROWS=1000 SIZE=1000`.
+Set SIZE to the store length and ROWS to the mounted count. For heap slopes,
+set `HEAP_ONLY=1 SIZE=10000` and vary ROWS between 100, 1000 and 10000.
+Increase CYCLES for retention studies. Each round uses a new browser and a
+derived seed to shuffle library order. Workload order rotates across rounds
+and matches across libraries. Use the same seed and machine for paired
+experiments. The header records the Git revision, dirty flag and lockfile SHA-256.
+
+All rows render one span with a numeric value. Blac uses an acquired store
+through unmount, drains deferred releases and releases the final owner.
+The Cubit class stays stable across cycles so its shared path cache warms up.
+Jotai uses either selectAtom or individual row atoms, with a separate
+unrelated atom in both cases. MobX, Valtio and Redux Toolkit use
+mutations through their respective APIs. Other list adapters copy the array.
+The comparison includes the cost of each update strategy.
+
+- Each timing page records cold setup and first mount after module loading,
+  checks exact render counts and DOM values in a separate validation pass,
+  warms up, then measures setup, synchronous mount,
+  writes and unmount including disposal. Updates include a microtask drain
+  and wait for the last changed span when needed. Empty measures the drain.
+  Empty and unrelated samples average 32 individually drained operations
+  to resolve sub-clock timings.
+  Zero-change timings cover dispatch and the drain. These are elapsed times
+  through DOM observation, excluding any explicit wait for paint.
+- Separate memory pages use CDP garbage collection and V8 used heap before
+  setup, after setup, after mount, after one update and after teardown.
+  The first cycle warms up. The static control has no update. Excess is an
+  estimate that includes integration with React. Heap deltas can be negative
+  and exclude native DOM memory. Inspect the raw series for growth.
+- The report rejects incomplete rounds. Read near-zero results against the
+  empty control and the browser clock resolution. P95 pools individual samples.
+  Ratios pair round medians with Zustand. At six or more rounds the report
+  includes pointwise sign-test intervals for independent paired rounds.
+  Use multiple seeds before ranking.
