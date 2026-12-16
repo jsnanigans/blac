@@ -170,6 +170,28 @@ describe('IndexedDbPersistPluginImpl — hook signatures', () => {
       expect(adapter.putFn).toHaveBeenCalled();
     });
 
+    it('waits for a save in flight before clearing', async () => {
+      let land!: () => void;
+      adapter.putFn.mockImplementationOnce(
+        (record: PersistedRecord) =>
+          new Promise<void>((resolve) => {
+            land = () => {
+              adapter.store.set(record.id, record);
+              resolve();
+            };
+          }),
+      );
+      plugin.onStateChange(ctx, { count: 0 }, { count: 1 }, ALL_PATHS);
+      vi.runAllTimers();
+      await vi.waitFor(() => expect(adapter.putFn).toHaveBeenCalled());
+
+      const cleared = plugin.clearAll();
+      land();
+      await cleared;
+
+      expect(adapter.store.size).toBe(0);
+    });
+
     it('queues a save when called with a narrow PathSet', async () => {
       const narrowPaths: PathSet = new Set([1]) as PathSet;
       plugin.onStateChange(ctx, { count: 0 }, { count: 1 }, narrowPaths);

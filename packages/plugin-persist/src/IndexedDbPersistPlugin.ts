@@ -79,6 +79,7 @@ export class IndexedDbPersistPluginImpl implements IndexedDbPersistPlugin {
     InstanceRuntime
   >();
   private readonly pendingWrites = new Map<StateContainer<any>, PendingWrite>();
+  private readonly saving = new Map<string, Promise<void>>();
   private readonly statuses = new WeakMap<
     StateContainer<any>,
     PersistPluginStatus
@@ -122,13 +123,17 @@ export class IndexedDbPersistPluginImpl implements IndexedDbPersistPlugin {
     }
   }
 
+  // A save already in flight could otherwise land after the delete on an
+  // adapter that does not order its operations.
   async clearRecord(key: string): Promise<void> {
     this.cancelPending(key);
+    await this.saving.get(key);
     await this.adapter.delete(key);
   }
 
   async clearAll(): Promise<void> {
     this.cancelPending();
+    await Promise.all(this.saving.values());
     await this.adapter.clear();
   }
 
@@ -259,14 +264,18 @@ export class IndexedDbPersistPluginImpl implements IndexedDbPersistPlugin {
       const stateAtWrite = context.getState(instance);
       const resolvedPaths = runtime.pendingPaths;
       runtime.pendingPaths = null;
-      void this.save(
+      const { key } = runtime;
+      const saved = this.save(
         instance,
         context,
         definition,
         runtime,
         stateAtWrite,
         resolvedPaths,
-      );
+      ).finally(() => {
+        if (this.saving.get(key) === saved) this.saving.delete(key);
+      });
+      this.saving.set(key, saved);
     };
 
     this.pendingWrites.set(instance, {
