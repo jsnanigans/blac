@@ -1,0 +1,47 @@
+name: Publish DevTools extension
+
+on:
+  push:
+    tags:
+      - '@blac/devtools-ui@*'
+  workflow_dispatch:
+
+concurrency:
+  group: devtools-extension
+  cancel-in-progress: false
+
+jobs:
+  chrome-web-store:
+    runs-on: ubuntu-latest
+    environment: chrome-web-store
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Check manifest version matches devtools-ui
+        run: |
+          pnpm --filter @blac/devtools-extension version:sync
+          git diff --exit-code -- apps/devtools-extension
+
+      - run: pnpm --filter @blac/devtools-extension package:webstore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webstore-zip
+          path: apps/devtools-extension/webstore.zip
+
+      - run: pnpm --filter @blac/devtools-extension publish:webstore
+        env:
+          CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
