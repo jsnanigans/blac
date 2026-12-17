@@ -1,6 +1,6 @@
 {
   "name": "@blac/devtools-extension",
-  "version": "3.0.0",
+  "version": "3.0.27",
   "description": "Chrome DevTools extension for BlaC state management",
   "private": true,
   "scripts": {
@@ -11,7 +11,11 @@
     "typecheck": "tsc --project tsconfig.typecheck.json --noEmit",
     "typecheck:all": "tsc --noEmit",
     "clean": "rm -rf dist",
-    "package:webstore": "pnpm build:app && rm -f webstore.zip && zip -r webstore.zip manifest.json icons dist -x '*.map'"
+    "package:webstore": "pnpm build:deps && pnpm build:app && rm -f webstore.zip && zip -r webstore.zip manifest.json icons dist -x '*.map'",
+    "version:sync": "node scripts/sync-version.mjs",
+    "build:deps": "pnpm --filter '@blac/devtools-extension^...' run build",
+    "publish:webstore": "chrome-webstore-upload --source webstore.zip --publisher-id bc515239-1949-4cc3-8f4e-c4009f56af7f --extension-id pcapgieagihdhkobdmaocnbodbciljfb",
+    "release": "pnpm version:sync && pnpm package:webstore && pnpm publish:webstore"
   },
   "dependencies": {
     "@blac/devtools-connect": "workspace:*",
@@ -23,6 +27,7 @@
     "@types/react": "^19.2.15",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
+    "chrome-webstore-upload-cli": "^4.0.2",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "typescript": "catalog:",
