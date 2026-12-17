@@ -29,8 +29,8 @@ beforeEach(() => {
   root = createRoot(container);
 });
 
-afterEach(() => {
-  act(() => root.unmount());
+afterEach(async () => {
+  await act(async () => root.unmount());
   container.remove();
   delete g[AGENT_HOOK];
   vi.unstubAllGlobals();
@@ -47,6 +47,7 @@ describe('BlacDevtoolsUi', () => {
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          source: window,
           data: { source: WINDOW_AGENT_SOURCE, msg: { t: 'ready' } },
         }),
       );
@@ -54,6 +55,26 @@ describe('BlacDevtoolsUi', () => {
 
     expect(connect).toHaveBeenCalledOnce();
     expect(overlayText()).not.toContain('No devtools agent');
+  });
+
+  it('closes the popped out window when its React host unmounts', async () => {
+    const pip = Object.assign(new EventTarget(), {
+      document: document.implementation.createHTMLDocument(),
+      close: vi.fn(),
+    });
+    vi.stubGlobal('documentPictureInPicture', {
+      requestWindow: async () => pip,
+    });
+    await act(async () => root.render(<BlacDevtoolsUi />));
+    const host = [...document.body.children].find((el) => el.shadowRoot);
+    await act(async () => {
+      host?.shadowRoot
+        ?.querySelector<HTMLButtonElement>('[aria-label="Pop out"]')
+        ?.click();
+    });
+    expect(pip.document.body.firstElementChild).toBe(host);
+    await act(async () => root.render(null));
+    expect(pip.close).toHaveBeenCalledOnce();
   });
 
   it('renders nothing in production', async () => {

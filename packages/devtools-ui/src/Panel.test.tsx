@@ -21,6 +21,7 @@ const meta = (id: string, className: string, name: string) => ({
 
 const base: ClientState = {
   status: 'connected',
+  agentVersion: 'dev',
   instances: [
     meta('a', 'CounterBloc', 'main'),
     meta('b', 'CounterBloc', 'side'),
@@ -129,13 +130,27 @@ describe('Panel', () => {
 
     click(button('History'));
     click(
-      [...container.querySelectorAll('.insp-body .row')].find((row) =>
+      [...container.querySelectorAll('.history-drawer .row')].find((row) =>
         row.textContent?.startsWith('v1'),
       ),
     );
     click(button('Changes'));
     expect(container.textContent).toContain('v0 → v1');
     expect(container.textContent).toContain('Viewing v1');
+  });
+
+  it('does not report zero changes when the previous version is missing', () => {
+    render({
+      ...base,
+      selectedId: 'a',
+      history: [{ version: 3, at: 3, paths: 'all', state: { count: 1 } }],
+    });
+    click(container.querySelector('[aria-label="Changed properties only"]'));
+    const body = container.querySelector('.insp-body');
+    expect(body?.textContent).toContain('Previous version unavailable');
+    expect(body?.textContent).not.toContain('Changed properties · 0');
+    click(container.querySelector('[aria-label="Changed properties only"]'));
+    expect(container.querySelector('.tree')?.textContent).toContain('count');
   });
 
   it('moves through instances with j and switches tabs with 2', () => {
@@ -156,11 +171,87 @@ describe('Panel', () => {
     expect(container.textContent).toContain('No events yet');
   });
 
+  it('reports an evicted version instead of silently resuming live inspection', () => {
+    const entry = (version: number) => ({
+      version,
+      at: version,
+      paths: ['n'],
+      state: { n: version },
+    });
+    render({ ...base, selectedId: 'a', history: [entry(0), entry(1)] });
+    click(button('History'));
+    click(container.querySelectorAll('.history-drawer .row')[1]);
+    click(button('State'));
+    render({ ...base, selectedId: 'a', history: [entry(60), entry(61)] });
+    expect(container.textContent).toContain('v0 expired');
+    expect(container.querySelector('.tree')).toBeNull();
+    click(button('Back to latest'));
+    expect(container.querySelector('.tree')?.textContent).toContain('61');
+  });
+
   it('shows the version mismatch only', () => {
     render({ ...base, status: 'incompatible', agentProtocol: 9 });
     expect(container.textContent).toContain('protocol v9, this panel v1');
     expect(container.textContent).toContain('Update @blac/devtools-ui.');
     expect(container.querySelector('.seg')).toBeNull();
+  });
+
+  it('exposes full before and after values when previews are identical', () => {
+    const history = [0, 1].map((version) => ({
+      version,
+      at: version,
+      paths: ['text'],
+      state: { text: 'a'.repeat(100) + version },
+    }));
+    render({ ...base, selectedId: 'a', history });
+    click(button('Changes'));
+    click(container.querySelector('.changes button'));
+    expect(container.querySelector('.changes')?.textContent).toContain(
+      history[0].state.text,
+    );
+    expect(container.querySelector('.changes')?.textContent).toContain(
+      history[1].state.text,
+    );
+  });
+
+  it('keeps React subscription links separate from registry ownership', () => {
+    const status = { active: true, hydration: 'idle' as const };
+    const owner = {
+      ...base.instances[0],
+      status: { ...status, refs: ['useBloc@1'] },
+    };
+    const dep = {
+      ...base.instances[2],
+      status: { ...status, refs: ['useBloc@1:dep'] },
+    };
+    render({ ...base, selectedId: 'a', instances: [owner, dep] });
+    click(button('Deps'));
+    expect(container.querySelector('.relations')?.textContent).toContain(
+      'Tracks via React · 1',
+    );
+    render({
+      ...base,
+      selectedId: 'a',
+      instances: [owner, { ...dep, status: { ...status, refs: [] } }],
+    });
+    expect(container.querySelector('.relations')?.textContent).toContain(
+      'Tracks via React · 0',
+    );
+  });
+
+  it('shows both a hydration race and a failure with the reported reason', () => {
+    const status = {
+      active: true,
+      refs: [],
+      hydration: 'error' as const,
+      changedWhileHydrating: true,
+      hydrationError: 'Bad cache',
+    };
+    render({ ...base, instances: [{ ...base.instances[0], status }] });
+    click(button('Issues'));
+    const issues = container.querySelector('.issues')?.textContent;
+    expect(issues).toContain('Bad cache');
+    expect(issues).toContain('Update during hydration');
   });
 
   it('warns which sides to update when versions differ', async () => {
@@ -179,6 +270,7 @@ describe('Panel', () => {
   it('shows lifetime, owners and refs in the info view', () => {
     render({
       ...base,
+      history: [{ version: 1, at: 0, paths: 'all', state: {}, bytes: 524288 }],
       instances: [
         {
           ...meta('a', 'SessionBloc', 'default'),
@@ -209,6 +301,7 @@ describe('Panel', () => {
 
     click(button('Info'));
     const info = container.querySelector('.info')?.textContent;
+    expect(info).toContain('1 version loaded · 512 KiB');
     expect(info).toContain('shared');
     expect(info).toContain('2 refs');
     expect(info).toContain('useBloc@useBloc-1');

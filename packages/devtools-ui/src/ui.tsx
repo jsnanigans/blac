@@ -10,6 +10,17 @@ import {
 import { classHue, monogram } from './format';
 
 const ICONS = {
+  path: (
+    <path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2" />
+  ),
+  pause: <path d="M8 5v14M16 5v14" strokeWidth={4} />,
+  play: <path d="M6 4v16l13-8z" />,
+  clear: <path d="M4 6h16M9 6V3h6v3m-9 0 1 15h10l1-15M10 10v7m4-7v7" />,
+  history: <path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2" />,
+  pin: <path d="m15 3 6 6-3 1-4 5v4l-9-9h4l5-4zM3 21l6-6" />,
+  expand: <path d="m6 7 6-5 6 5M6 17l6 5 6-5" />,
+  collapse: <path d="m6 3 6 5 6-5M6 21l6-5 6 5" />,
+  filter: <path d="M3 5h18l-7 8v5l-4 2v-7z" />,
   x: <path d="M18 6 6 18M6 6l12 12" />,
   pip: (
     <>
@@ -32,6 +43,9 @@ const ICONS = {
     </>
   ),
   check: <path d="M20 6 9 17l-5-5" />,
+  settings: (
+    <path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h6m4 0h8M11 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM17 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM13 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z" />
+  ),
   download: (
     <path d="M12 15V3M7 10l5 5 5-5M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
   ),
@@ -84,6 +98,50 @@ export function Icon({
     >
       {ICONS[name]}
     </svg>
+  );
+}
+
+export function CopyButton({
+  text,
+  label,
+  icon = 'copy',
+}: {
+  text: () => string;
+  label: string;
+  icon?: IconName;
+}) {
+  const [result, setResult] = useState<string>();
+  useEffect(() => {
+    if (!result) return;
+    const timer = setTimeout(() => setResult(undefined), 1600);
+    return () => clearTimeout(timer);
+  }, [result]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text());
+      setResult('Copied');
+    } catch {
+      setResult('Clipboard unavailable');
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="icon-btn copy"
+      aria-label={label}
+      title={result ?? label}
+      onClick={copy}
+    >
+      <Icon
+        name={!result ? icon : result === 'Copied' ? 'check' : 'x'}
+        size={13}
+      />
+      {result && (
+        <span role="status" className="copy-result">
+          {result}
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -187,6 +245,7 @@ let ticker: ReturnType<typeof setInterval> | undefined;
 const tickListeners = new Set<() => void>();
 
 const subscribeNow = (listener: () => void) => {
+  if (!ticker) now = Date.now();
   tickListeners.add(listener);
   ticker ??= setInterval(() => {
     now = Date.now();

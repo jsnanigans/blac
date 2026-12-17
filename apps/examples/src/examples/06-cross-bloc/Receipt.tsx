@@ -15,7 +15,10 @@ import { CheckoutBloc } from './CheckoutBloc';
  * and every `this.<handle>.track()` inside it wires up the subscription.
  */
 export function Receipt() {
-  const [, checkout] = useBloc(CheckoutBloc);
+  const [, checkout] = useBloc(
+    CheckoutBloc,
+    import.meta.env.DEV ? { debugName: 'Receipt' } : undefined,
+  );
   const r = checkout.receipt;
 
   return (

@@ -40,7 +40,10 @@ function Group({
 }
 
 export function TrackingControls() {
-  const [state, bloc] = useBloc(TrackingBloc);
+  const [state, bloc] = useBloc(
+    TrackingBloc,
+    import.meta.env.DEV ? { debugName: 'TrackingControls' } : undefined,
+  );
 
   return (
     <div

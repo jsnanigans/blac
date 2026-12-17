@@ -11,7 +11,12 @@ const toPage = (msg: unknown) =>
 
 const fromPage = (event: MessageEvent) => {
   if (event.source !== window || event.data?.source !== AGENT_SOURCE) return;
-  port?.postMessage(event.data.msg);
+  if (typeof event.data.msg?.t !== 'string') return;
+  try {
+    port?.postMessage(event.data.msg);
+  } catch {
+    // The port can disappear while a message is in flight.
+  }
 };
 
 window.addEventListener('message', fromPage);
@@ -19,7 +24,9 @@ window.addEventListener('message', fromPage);
 chrome.runtime.onConnect.addListener((p) => {
   if (p.name !== 'blac-page') return;
   port = p;
-  p.onMessage.addListener(toPage);
+  p.onMessage.addListener((msg) => {
+    if (port === p) toPage(msg);
+  });
   p.onDisconnect.addListener(() => {
     // A replacement port may already be connected.
     if (port !== p) return;

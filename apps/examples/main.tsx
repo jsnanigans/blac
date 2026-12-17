@@ -2,18 +2,27 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './src/App';
 import './src/styles.css';
-import { getPluginManager } from '@blac/core/plugins';
-import { LoggingPlugin } from '@blac/logging-plugin';
-import { createDevToolsAgent } from '@blac/devtools-connect';
-import { BlacDevtoolsUi } from '@blac/devtools-ui';
 
-getPluginManager().install(
-  new LoggingPlugin({
-    level: 'verbose',
-  }),
-);
-
-getPluginManager().install(createDevToolsAgent());
+let devtools;
+if (import.meta.env.DEV) {
+  const [
+    { getPluginManager },
+    { LoggingPlugin },
+    { createDevToolsAgent },
+    { BlacDevtoolsUi },
+  ] = await Promise.all([
+    import('@blac/core/plugins'),
+    import('@blac/logging-plugin'),
+    import('@blac/devtools-connect'),
+    import('@blac/devtools-ui'),
+  ]);
+  const plugins = getPluginManager();
+  plugins.install(new LoggingPlugin({ level: 'verbose' }));
+  plugins.install(createDevToolsAgent({ traceConsumers: true }), {
+    environment: 'development',
+  });
+  devtools = <BlacDevtoolsUi />;
+}
 
 const container = document.getElementById('root');
 
@@ -24,6 +33,6 @@ if (!container) {
 createRoot(container).render(
   <StrictMode>
     <App />
-    <BlacDevtoolsUi />
+    {devtools}
   </StrictMode>,
 );

@@ -52,6 +52,8 @@ export type UseBlocOptions<TBloc extends StateContainerConstructor> =
      * registry releases its ref, so the bloc is still alive when this runs.
      */
     onUnmount?: (bloc: InstanceType<TBloc>) => void;
+    /** Optional label for this consumer in development tracing. */
+    debugName?: string;
   };
 
 /**

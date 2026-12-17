@@ -15,6 +15,17 @@ const DEFAULT_LIMITS: SerializeLimits = {
 };
 
 const truncated = (total: number): Wire => ({ __type: 'Truncated', total });
+const typedArray = Object.getPrototypeOf(Uint8Array.prototype);
+const regexpFlags = {
+  hasIndices: 'd',
+  global: 'g',
+  ignoreCase: 'i',
+  multiline: 'm',
+  dotAll: 's',
+  unicode: 'u',
+  unicodeSets: 'v',
+  sticky: 'y',
+};
 
 /**
  * Turn any value into JSON-safe `Wire`. Never throws and never walks an
@@ -24,15 +35,36 @@ const truncated = (total: number): Wire => ({ __type: 'Truncated', total });
 export function serialize(
   data: unknown,
   limits: Partial<SerializeLimits> = {},
+  redact?: ReadonlySet<string>,
 ): Wire {
-  const { maxDepth, maxBreadth, maxString, maxNodes } = {
-    ...DEFAULT_LIMITS,
-    ...limits,
+  const limit = (key: keyof SerializeLimits) => {
+    const n = limits[key];
+    return n !== undefined && Number.isFinite(n)
+      ? Math.max(0, Math.floor(n))
+      : DEFAULT_LIMITS[key];
   };
+  const maxDepth = limit('maxDepth');
+  const maxBreadth = limit('maxBreadth');
+  const maxString = limit('maxString');
+  const maxNodes = limit('maxNodes');
   const ancestors = new WeakSet<object>();
   let nodes = 0;
+  let chars = 1_000_000;
+
+  const field = (obj: object, key: string, depth: number): Wire => {
+    if (redact?.has(key)) {
+      nodes++;
+      return { __type: 'Redacted' };
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(obj, key);
+    if (descriptor && 'value' in descriptor)
+      return walk(descriptor.value, depth);
+    nodes++;
+    return { __type: descriptor ? 'Accessor' : 'undefined' };
+  };
 
   const walk = (value: unknown, depth: number): Wire => {
+    if (++nodes > maxNodes) return truncated(0);
     if (value === null) return null;
     switch (typeof value) {
       case 'boolean':
@@ -42,17 +74,30 @@ export function serialize(
           ? value
           : { __type: 'Number', value: String(value) };
       case 'string':
+        chars -= Math.min(value.length, maxString);
+        if (chars < 0) return truncated(value.length);
         return value.length > maxString
           ? `${value.slice(0, maxString)}… [+${value.length - maxString} chars]`
           : value;
       case 'undefined':
         return { __type: 'undefined' };
-      case 'function':
-        return { __type: 'Function', name: value.name || 'anonymous' };
+      case 'function': {
+        const name = Object.getOwnPropertyDescriptor(value, 'name')?.value;
+        return {
+          __type: 'Function',
+          name:
+            typeof name === 'string' && name
+              ? walk(name, depth + 1)
+              : 'anonymous',
+        };
+      }
       case 'symbol':
-        return { __type: 'Symbol', description: value.description ?? '' };
+        return {
+          __type: 'Symbol',
+          description: walk(value.description ?? '', depth + 1),
+        };
       case 'bigint':
-        return { __type: 'BigInt', value: value.toString() };
+        return { __type: 'BigInt', value: walk(value.toString(), depth + 1) };
       case 'object':
         break;
       default:
@@ -61,38 +106,69 @@ export function serialize(
 
     const obj = value as Record<string, unknown>;
     if (ancestors.has(obj)) return { __type: 'Circular' };
-    if (depth > maxDepth || ++nodes > maxNodes) return truncated(0);
+    if (depth > maxDepth) return truncated(0);
 
     // DOM nodes are never traversed: React stores its fiber as an own property
     // on them, so walking one serializes the whole (circular) fiber tree.
-    if (typeof obj.nodeType === 'number' && typeof obj.nodeName === 'string') {
-      return { __type: 'DOMNode', nodeName: obj.nodeName };
+    if (typeof Node !== 'undefined' && value instanceof Node) {
+      return {
+        __type: 'DOMNode',
+        nodeName: Reflect.get(Node.prototype, 'nodeName', value),
+      };
+    }
+    if (
+      typeof Object.getOwnPropertyDescriptor(obj, 'nodeType')?.value ===
+      'number'
+    ) {
+      const nodeName = Object.getOwnPropertyDescriptor(obj, 'nodeName')?.value;
+      if (typeof nodeName === 'string') return { __type: 'DOMNode', nodeName };
     }
     if (typeof window !== 'undefined' && value === window) {
       return { __type: 'Window' };
     }
     if (value instanceof Error) {
+      const name = Object.getOwnPropertyDescriptor(value, 'name')?.value;
       return {
         __type: 'Error',
-        name: value.name,
-        message: walk(value.message, depth + 1),
-        stack: walk(value.stack ?? '', depth + 1),
+        name:
+          typeof name === 'string' ? field(value, 'name', depth + 1) : 'Error',
+        message: field(value, 'message', depth + 1),
+        stack:
+          redact?.has('message') || redact?.has('name')
+            ? { __type: 'Redacted' }
+            : field(value, 'stack', depth + 1),
       };
     }
     if (value instanceof Date) {
       return {
         __type: 'Date',
-        value: Number.isNaN(value.getTime()) ? 'Invalid' : value.toISOString(),
+        value: Number.isNaN(Date.prototype.getTime.call(value))
+          ? 'Invalid'
+          : Date.prototype.toISOString.call(value),
       };
     }
     if (value instanceof RegExp) {
-      return { __type: 'RegExp', value: value.toString() };
+      // RegExp.prototype.toString and .flags both read overridable properties.
+      const source = Reflect.get(RegExp.prototype, 'source', value);
+      const flags = Object.entries(regexpFlags)
+        .filter(([key]) => Reflect.get(RegExp.prototype, key, value))
+        .map(([, flag]) => flag)
+        .join('');
+      return {
+        __type: 'RegExp',
+        value: walk(`/${source}/${flags}`, depth + 1),
+      };
     }
     if (ArrayBuffer.isView(value)) {
+      const name = Reflect.get(typedArray, Symbol.toStringTag, value);
       return {
         __type: 'TypedArray',
-        name: value.constructor.name,
-        length: value.byteLength,
+        name: name ?? 'DataView',
+        length: Reflect.get(
+          name ? typedArray : DataView.prototype,
+          'byteLength',
+          value,
+        ),
       };
     }
 
@@ -100,53 +176,64 @@ export function serialize(
     try {
       if (value instanceof Map) {
         const entries: Wire[] = [];
-        for (const [k, v] of value) {
-          if (entries.length >= maxBreadth) break;
-          entries.push([walk(k, depth + 1), walk(v, depth + 1)]);
+        for (const [k, v] of Map.prototype.entries.call(value)) {
+          if (entries.length >= maxBreadth || nodes >= maxNodes) break;
+          entries.push([
+            walk(k, depth + 1),
+            typeof k === 'string' && redact?.has(k)
+              ? { __type: 'Redacted' }
+              : walk(v, depth + 1),
+          ]);
         }
+        const size = Reflect.get(Map.prototype, 'size', value);
         return {
           __type: 'Map',
           entries,
-          ...(value.size > entries.length && { truncated: value.size }),
+          ...(size > entries.length && { truncated: size }),
         };
       }
       if (value instanceof Set) {
         const values: Wire[] = [];
-        for (const v of value) {
-          if (values.length >= maxBreadth) break;
+        for (const v of Set.prototype.values.call(value)) {
+          if (values.length >= maxBreadth || nodes >= maxNodes) break;
           values.push(walk(v, depth + 1));
         }
+        const size = Reflect.get(Set.prototype, 'size', value);
         return {
           __type: 'Set',
           values,
-          ...(value.size > values.length && { truncated: value.size }),
+          ...(size > values.length && { truncated: size }),
         };
       }
       if (Array.isArray(value)) {
-        const items = value
-          .slice(0, maxBreadth)
-          .map((item) => walk(item, depth + 1));
-        if (value.length > maxBreadth) items.push(truncated(value.length));
+        const items: Wire[] = [];
+        const count = Math.min(value.length, maxBreadth);
+        for (let i = 0; i < count && nodes < maxNodes; i++)
+          items.push(field(value, String(i), depth + 1));
+        if (value.length > items.length) items.push(truncated(value.length));
         return items;
       }
 
-      const result: { [key: string]: Wire } = {};
+      const result: { [key: string]: Wire } = Object.create(null);
       let count = 0;
       for (const key in obj) {
         if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
         // React expandos hang the whole fiber tree off host objects.
         if (key.startsWith('__react') && key.includes('$')) continue;
-        if (++count > maxBreadth) {
+        chars -= key.length;
+        if (++count > maxBreadth || chars < 0 || nodes >= maxNodes) {
           result.__truncated = truncated(Object.keys(obj).length);
           break;
         }
         try {
-          result[key] = walk(obj[key], depth + 1);
+          result[key] = field(obj, key, depth + 1);
         } catch {
           result[key] = { __type: 'UnserializableValue' };
         }
       }
-      return result;
+      return typeof result.__type === 'string'
+        ? { __type: 'Object', fields: result }
+        : result;
     } finally {
       ancestors.delete(obj);
     }

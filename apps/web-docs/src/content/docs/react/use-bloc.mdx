@@ -49,7 +49,7 @@ By default, `useBloc` uses auto-tracking to keep re-renders scoped: the hook wra
 
 ## Options
 
-`useBloc` accepts one optional options object. `UseBlocOptions` has exactly four keys — reach for the one that matches your need:
+Pass an optional `UseBlocOptions` object to configure the hook.
 
 | Option      | Type                                                      | Required                           | Description                                                                                                                                  |
 | ----------- | --------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -57,9 +57,9 @@ By default, `useBloc` uses auto-tracking to keep re-renders scoped: the hook wra
 | `select`    | `(state: S, bloc: InstanceReadonlyState<T>) => unknown[]` | no                                 | Explicit dependency selector; disables auto-tracking.                                                                                        |
 | `onMount`   | `(bloc: InstanceType<T>) => void`                         | no                                 | Called once when the component mounts with the bloc instance.                                                                                |
 | `onUnmount` | `(bloc: InstanceType<T>) => void`                         | no                                 | Called when the component unmounts (bloc still alive at this point).                                                                         |
+| `debugName` | `string`                                                  | no                                 | Label for this reader in the [DevTools Consumers view](/docs/plugins/devtools#understand-a-react-update).                                    |
 
-:::tip[These four are the entire option surface]
-`UseBlocOptions` has exactly these keys. Two things people expect that are **not** options here:
+:::tip[Instance identity and injection]
 
 - **Per-mount instances** — mark the class `@blac({ isolated: true })` so each mount gets its own private instance (see [`args`](#args) and [Passing Inputs](/docs/guide/inputs)).
 - **Non-serializable handles** (refs, callbacks) are a bloc-level `Deps` concept, not a `useBloc` option; see [Injecting handles (`deps`)](#injecting-handles-deps).
@@ -318,7 +318,7 @@ See [Instance Management](/docs/core/instance-management) and [Passing Inputs](/
 
 **Symptom:** TypeScript errors or runtime `undefined` when passing `autoTrack`, `autoInstance`, `instanceId`, or `dependencies` to `useBloc`.
 
-**Cause:** None of these are `useBloc` options. `UseBlocOptions` has exactly four keys: `args`, `select`, `onMount`, `onUnmount`.
+**Cause:** None of these are `useBloc` options. See [Options](#options) for the full list.
 
 **Fix:**
 

@@ -27,7 +27,9 @@ const attach = (tabId: number, panel: chrome.runtime.Port) => {
   detach(tabId);
   const page = chrome.tabs.connect(tabId, { name: 'blac-page', frameId: 0 });
   pages.set(tabId, page);
-  page.onMessage.addListener((msg: AgentMsg) => post(panel, msg));
+  page.onMessage.addListener((msg: AgentMsg) => {
+    if (pages.get(tabId) === page) post(panel, msg);
+  });
   // Fires when the document unloads (reload, navigation) or has no content
   // script (e.g. chrome:// pages).
   page.onDisconnect.addListener(() => {
@@ -50,12 +52,15 @@ const onUpdated = (tabId: number, info: { status?: string }) => {
 chrome.runtime.onConnect.addListener((panel) => {
   if (!panel.name.startsWith(PANEL_PREFIX)) return;
   const tabId = Number(panel.name.slice(PANEL_PREFIX.length));
+  if (!Number.isSafeInteger(tabId) || tabId <= 0) return;
 
   if (panels.size === 0) chrome.tabs.onUpdated.addListener(onUpdated);
   panels.set(tabId, panel);
   attach(tabId, panel);
 
-  panel.onMessage.addListener((msg) => post(pages.get(tabId), msg));
+  panel.onMessage.addListener((msg) => {
+    if (panels.get(tabId) === panel) post(pages.get(tabId), msg);
+  });
   panel.onDisconnect.addListener(() => {
     if (panels.get(tabId) !== panel) return;
     panels.delete(tabId);

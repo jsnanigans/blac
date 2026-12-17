@@ -5,9 +5,12 @@ import { createPanelTransport } from './transport';
 
 const tabId = chrome.devtools.inspectedWindow.tabId;
 const theme = chrome.devtools.panels.themeName === 'dark' ? 'dark' : 'light';
+const root = document.getElementById('root');
+if (!root) throw new Error('Missing BlaC panel root');
 const client = new DevToolsClient(createPanelTransport(`blac-panel:${tabId}`));
+window.addEventListener('pagehide', () => client.close(), { once: true });
 
-createRoot(document.getElementById('root')!).render(
+createRoot(root).render(
   <Panel
     client={client}
     theme={theme}

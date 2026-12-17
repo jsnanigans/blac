@@ -1,21 +1,29 @@
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type HTMLAttributes,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import type {
   ClientStatus,
+  ClientState,
   DevToolsClient,
   LogEntry,
 } from '@blac/devtools-connect/client';
 import { PROTOCOL_VERSION } from '@blac/devtools-connect/protocol';
 import { Inspector, type View } from './Inspector';
 import { InstanceList } from './InstanceList';
-import { LogView } from './LogView';
+import { Timeline } from './Timeline';
+import { Preferences, readSize } from './Preferences';
+import { Issues, historyIssues, issuesFor } from './Issues';
+import type { Drawer, VersionRange } from './History';
 import { CSS } from './styles';
 import {
   fetchLatestVersion,
@@ -51,10 +59,10 @@ export interface Chrome {
   headProps?: HTMLAttributes<HTMLElement>;
 }
 
-type Tab = 'instances' | 'log';
+type Tab = 'instances' | 'log' | 'issues';
 
-const TABS: readonly Tab[] = ['instances', 'log'];
-const LIST_BOUNDS = { initial: 280, min: 200, max: 520 };
+const TABS: readonly Tab[] = ['instances', 'log', 'issues'];
+const LIST_BOUNDS = { initial: 240, min: 180, max: 520 };
 
 const STATUS: Record<
   ClientStatus,
@@ -71,6 +79,7 @@ export function Shell({
   status,
   center,
   chrome,
+  codeSize,
   children,
   onKeyDown,
 }: {
@@ -78,12 +87,22 @@ export function Shell({
   status?: ClientStatus;
   center?: ReactNode;
   chrome?: Chrome;
-  children: ReactNode;
+  codeSize?: number;
+  children?: ReactNode;
   onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void;
 }) {
   const shown = status && STATUS[status];
   return (
-    <div className="bd" data-theme={theme} onKeyDown={onKeyDown}>
+    <div
+      className="bd"
+      data-theme={theme}
+      onKeyDown={onKeyDown}
+      style={
+        codeSize
+          ? ({ '--code-size': `${codeSize}px` } as CSSProperties)
+          : undefined
+      }
+    >
       <style>{CSS}</style>
       <header
         className="head"
@@ -94,7 +113,13 @@ export function Shell({
         {center}
         <span className="spacer" />
         {shown && (
-          <span className="status" data-tone={shown.tone} title={shown.label}>
+          <span
+            className="status"
+            role="status"
+            aria-label={shown.label}
+            data-tone={shown.tone}
+            title={shown.label}
+          >
             <Icon
               name={shown.icon}
               size={14}
@@ -112,61 +137,130 @@ export function Shell({
   );
 }
 
-export function Panel({
+type HostProps = PanelProps & { chrome?: Chrome };
+
+export function Panel(props: HostProps) {
+  const { client } = props;
+  const state = useSyncExternalStore(client.subscribe, client.getSnapshot);
+  return <SessionPanel key={state.session} {...props} state={state} />;
+}
+
+function SessionPanel({
   client,
+  state,
   theme = 'auto',
   panelName = '@blac/devtools-ui',
   chrome,
-}: PanelProps & { chrome?: Chrome }) {
-  const state = useSyncExternalStore(client.subscribe, client.getSnapshot);
+}: HostProps & { state: ClientState }) {
   const now = useNow();
-  const [tab, setTab] = useState<Tab>('instances');
+  const [activeTab, setActiveTab] = useState<Tab>('instances');
+  const [settings, setSettings] = useState(false);
+  const [size, setSize] = useState(readSize);
+  const tab = settings ? 'settings' : activeTab;
+  const setTab = (next: Tab) => {
+    setSettings(false);
+    setActiveTab(next);
+  };
   const [view, setView] = useState<View>('state');
+  const [drawer, setDrawer] = useState<Drawer>(false);
+  const inspector = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const previousRow = useRef<HTMLElement | null>(null);
+  const returning = useRef(false);
   const [pick, setPick] = useState<{ id: string; version: number | null }>();
   const [listWidth, setListWidth] = useStoredWidth(
     'blac-devtools-list-width',
     LIST_BOUNDS,
   );
-  const { status, selectedId, history } = state;
-  const selected = state.instances.find((meta) => meta.id === selectedId);
+  const { status, selectedId, history, unavailable } = state;
+  const current = state.instances.find((meta) => meta.id === selectedId);
+  const selected = unavailable ? undefined : current;
+  const pressure = useMemo(() => historyIssues(history), [history]);
+  const issues = useMemo(
+    () => issuesFor(state, now, pressure),
+    [state, now, pressure],
+  );
+  const { supportsRelationships } = state;
+  useEffect(() => {
+    if (
+      tab === 'instances' &&
+      selected?.id &&
+      supportsRelationships &&
+      (view === 'info' || view === 'deps')
+    )
+      client.refreshRelationships();
+  }, [
+    tab,
+    view,
+    client,
+    supportsRelationships,
+    selected?.generation,
+    selected?.id,
+    selected?.status?.lastInjection?.at,
+    selected?.status?.lastRelease?.at,
+    state.instances.length,
+  ]);
   const pickedVersion = pick?.id === selectedId ? pick.version : null;
-  const changeTimes = useMemo(
-    () =>
-      state.log
-        .filter((e) => e.kind === 'changed' && e.id === selectedId)
-        .map((e) => e.at),
-    [state.log, selectedId],
+  useLayoutEffect(() => {
+    if (tab !== 'instances' || !list.current) return;
+    if (!selectedId && returning.current) {
+      returning.current = false;
+      const row = previousRow.current;
+      const fallback =
+        list.current.querySelector<HTMLElement>('[data-row]') ??
+        list.current.querySelector<HTMLElement>('[data-filter]');
+      (row?.isConnected ? row : fallback)?.focus();
+    } else if (
+      selectedId &&
+      !list.current.offsetWidth &&
+      inspector.current?.offsetWidth
+    ) {
+      inspector.current.focus();
+    }
+  }, [selectedId, tab]);
+  const select = useCallback(
+    (id: string | null) => {
+      if (id) {
+        const row =
+          list.current?.querySelector<HTMLElement>('[data-row]:focus');
+        if (row) previousRow.current = row;
+      }
+      returning.current = id === null;
+      client.select(id);
+      setPick(undefined);
+      setDrawer(false);
+    },
+    [client],
   );
 
-  const select = (id: string | null, version: number | null = null) => {
-    client.select(id);
-    if (id) setPick({ id, version });
-  };
-
   const pickVersion = (version: number | null) => {
-    if (selectedId) setPick({ id: selectedId, version });
+    if (!selected) return;
+    client.select(selected.id, version === null ? undefined : selected);
+    setPick({ id: selected.id, version });
   };
 
-  const openLogEntry = (entry: LogEntry) => {
-    const version = entry.kind === 'changed' ? (entry.version ?? null) : null;
-    select(entry.id, version);
-    setView(version === null ? 'state' : 'changes');
+  const openLogEntry = (entry: LogEntry, range?: VersionRange) => {
+    const version = entry.version ?? 0;
+    client.select(entry.id, entry);
+    setPick({ id: entry.id, version });
+    setView(entry.kind === 'changed' ? 'changes' : 'state');
+    setDrawer(range ?? false);
     setTab('instances');
+    requestAnimationFrame(() => inspector.current?.focus());
   };
 
   const stepVersion = (by: number) => {
     if (history.length === 0) return;
     const current = history.findIndex((e) => e.version === pickedVersion);
-    const index = current >= 0 ? current : history.length - 1;
+    const index =
+      current >= 0 ? current : pickedVersion === null ? history.length - 1 : -1;
     const next = Math.min(history.length - 1, Math.max(0, index + by));
-    pickVersion(next === history.length - 1 ? null : history[next].version);
+    if (index !== next) pickVersion(history[next].version);
   };
 
   const moveInList = (e: KeyboardEvent<HTMLDivElement>, by: number) => {
     const target = e.target as HTMLElement;
-    const list =
-      target.closest<HTMLElement>('[data-list]') ??
-      e.currentTarget.querySelector<HTMLElement>('[data-list]');
+    const list = target.closest<HTMLElement>('[data-list]');
     if (!list) return;
     e.preventDefault();
     const rows = [...list.querySelectorAll<HTMLElement>('[data-row]')];
@@ -184,24 +278,68 @@ export function Panel({
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target as HTMLElement;
     if (e.key === 'Escape') {
-      if (target.tagName === 'INPUT') target.blur();
-      else if (pickedVersion !== null) pickVersion(null);
+      if (target.tagName === 'INPUT' || target.tagName === 'SELECT') {
+        const destination =
+          target.closest<HTMLElement>('[aria-label="Inspector"]') ??
+          target.closest('.pane')?.querySelector<HTMLElement>('[data-row]') ??
+          e.currentTarget.querySelector<HTMLElement>(
+            '.head .seg [aria-pressed=true]',
+          );
+        destination?.focus();
+      } else if (settings) setSettings(false);
+      else if (tab !== 'instances') {
+        e.currentTarget
+          .querySelector<HTMLElement>('.head .seg button')
+          ?.focus();
+        setTab('instances');
+      } else if (drawer) {
+        inspector.current
+          ?.querySelector<HTMLElement>('.version-bar button')
+          ?.focus();
+        setDrawer(false);
+      } else if (pickedVersion !== null && selected) pickVersion(null);
       else if (selectedId) select(null);
       return;
     }
-    if (target.tagName === 'INPUT') return;
+    if (target.tagName === 'INPUT' || target.tagName === 'SELECT') return;
     const inspecting = tab === 'instances' && !!selected;
     switch (e.key) {
-      case '/':
+      case '?':
+        e.currentTarget
+          .querySelector<HTMLElement>(
+            '.head [aria-label="Settings and shortcuts"]',
+          )
+          ?.focus();
+        setSettings(!settings);
+        break;
+      case '/': {
         e.preventDefault();
-        e.currentTarget.querySelector<HTMLElement>('[data-filter]')?.focus();
+        const filter = e.currentTarget.querySelector<HTMLElement>(
+          tab === 'log'
+            ? '.timeline [data-filter]'
+            : '.list-pane [data-filter]',
+        );
+        if (filter?.offsetWidth) filter.focus();
+        else if (inspecting) {
+          setView('state');
+          requestAnimationFrame(() =>
+            inspector.current
+              ?.querySelector<HTMLInputElement>('input[type=search]')
+              ?.focus(),
+          );
+        }
         break;
+      }
       case '1':
-        setTab('instances');
-        break;
       case '2':
-        setTab('log');
+      case '3': {
+        const index = Number(e.key) - 1;
+        const tabs =
+          e.currentTarget.querySelectorAll<HTMLElement>('.head .seg button');
+        tabs[index]?.focus();
+        setTab(TABS[index]);
         break;
+      }
       case 'j':
       case 'ArrowDown':
         moveInList(e, 1);
@@ -212,15 +350,25 @@ export function Panel({
         break;
       case 's':
       case 'c':
-      case 'h':
       case 'i':
+      case 'u':
+      case 'd':
         if (inspecting) {
           setView(
-            ({ s: 'state', c: 'changes', h: 'history', i: 'info' } as const)[
-              e.key
-            ],
+            (
+              {
+                s: 'state',
+                c: 'changes',
+                i: 'info',
+                u: 'consumers',
+                d: 'deps',
+              } as const
+            )[e.key],
           );
         }
+        break;
+      case 'h':
+        if (inspecting) setDrawer(!drawer);
         break;
       case '[':
         if (inspecting) stepVersion(-1);
@@ -234,17 +382,28 @@ export function Panel({
     }
   };
 
-  const tabs = status !== 'incompatible' && (
+  const tabs = status === 'connected' && (
     <Segmented
       label="View"
       options={TABS}
-      value={tab}
+      value={activeTab}
       onChange={setTab}
       render={(name) => (
         <>
-          {name === 'instances' ? 'Instances' : 'Log'}
-          <span className="num">
-            {name === 'instances' ? state.instances.length : state.log.length}
+          {name === 'instances'
+            ? 'Instances'
+            : name === 'log'
+              ? 'Timeline'
+              : 'Issues'}
+          <span
+            className="num"
+            data-alert={name === 'issues' && issues.length > 0 ? '' : undefined}
+          >
+            {name === 'instances'
+              ? state.instances.length
+              : name === 'log'
+                ? state.log.length
+                : issues.length}
           </span>
         </>
       )}
@@ -289,7 +448,7 @@ export function Panel({
         {PROTOCOL_VERSION}. {update(sides)}
       </Notice>
     );
-  } else if (status !== 'connected' && state.instances.length === 0) {
+  } else if (status !== 'connected') {
     body =
       status === 'closed' ? (
         <Notice tone="danger" title="Disconnected">
@@ -301,62 +460,138 @@ export function Panel({
           it.
         </Notice>
       );
-  } else if (tab === 'log') {
+  } else {
     body = (
-      <div className="pane main-pane">
-        <LogView
+      <>
+        {settings && <Preferences state={state} size={size} onSize={setSize} />}
+        {tab === 'issues' && (
+          <Issues
+            items={issues}
+            onOpen={(target, destination) => {
+              select(target.id);
+              setView(destination);
+              setTab('instances');
+              requestAnimationFrame(() => inspector.current?.focus());
+            }}
+          />
+        )}
+        <Timeline
+          active={tab === 'log'}
           log={state.log}
+          gapAfter={state.gapAfter}
+          now={now}
           onOpen={openLogEntry}
           onClear={() => client.clearLog()}
         />
-      </div>
-    );
-  } else {
-    body = (
-      <div className="split" data-selected={selected ? '' : undefined}>
-        <div className="pane list-pane" style={{ width: listWidth }}>
-          <InstanceList
-            instances={state.instances}
-            churn={state.churn}
-            now={now}
-            selectedId={selectedId}
-            onSelect={(id) => select(id)}
-          />
-        </div>
-        <ResizeHandle
-          label="Resize instance list"
-          width={listWidth}
-          onWidth={setListWidth}
-          bounds={LIST_BOUNDS}
-        />
-        <div className="pane main-pane">
-          {selected ? (
-            <Inspector
-              key={selected.id}
-              meta={selected}
-              history={history}
-              changes={changeTimes}
-              pickedVersion={pickedVersion}
-              onPick={pickVersion}
-              view={view}
-              onView={setView}
-              onBack={() => select(null)}
+        <div
+          className="split"
+          hidden={tab !== 'instances'}
+          data-selected={selected || unavailable ? '' : undefined}
+        >
+          <div
+            className="pane list-pane"
+            ref={list}
+            style={{ width: listWidth }}
+          >
+            <InstanceList
+              instances={state.instances}
+              churn={state.churn}
               now={now}
+              selectedId={selected?.id ?? null}
+              onSelect={select}
             />
-          ) : (
-            <Empty
-              title="Nothing selected"
-              hint={
-                <>
-                  Pick an instance to see its state, changes, history and
-                  lifetime. Use <Kbd>j</Kbd>
-                  <Kbd>k</Kbd> to move and <Kbd>/</Kbd> to filter.
-                </>
-              }
-            />
-          )}
+          </div>
+          <ResizeHandle
+            label="Resize instance list"
+            width={listWidth}
+            onWidth={setListWidth}
+            bounds={LIST_BOUNDS}
+          />
+          <div
+            className="pane main-pane"
+            ref={inspector}
+            tabIndex={-1}
+            aria-label="Inspector"
+            role="region"
+          >
+            {unavailable ? (
+              <Empty
+                title={`${unavailable.className} is no longer available`}
+                hint={
+                  <>
+                    This lifetime ended. Its snapshots were released.
+                    <br />
+                    <button
+                      className="btn"
+                      type="button"
+                      onClick={() => select(null)}
+                    >
+                      Back to instances
+                    </button>
+                    {current && (
+                      <button
+                        className="btn"
+                        data-variant="outline"
+                        type="button"
+                        onClick={() => select(current.id)}
+                      >
+                        Inspect replacement
+                      </button>
+                    )}
+                  </>
+                }
+              />
+            ) : selected ? (
+              <Inspector
+                key={selected.generation ?? selected.id}
+                meta={selected}
+                instances={state.instances}
+                consoleEnabled={state.consoleEnabled}
+                traceConsumers={state.traceConsumers}
+                onRefresh={
+                  supportsRelationships
+                    ? () => client.refreshRelationships()
+                    : undefined
+                }
+                onOpen={(target) => {
+                  const live = state.instances.find(
+                    (i) =>
+                      i.id === target.id && i.generation === target.generation,
+                  );
+                  if (live) select(live.id);
+                  else client.refreshRelationships();
+                }}
+                history={history}
+                loadedBytes={pressure.size}
+                oldestVersion={state.oldestVersion}
+                onLoadEarlier={
+                  state.canLoadEarlier ? () => client.loadEarlier() : undefined
+                }
+                changes={selected.activity ?? []}
+                pickedVersion={pickedVersion}
+                drawer={drawer}
+                onDrawer={setDrawer}
+                onPick={pickVersion}
+                view={view}
+                onView={setView}
+                onBack={() => select(null)}
+                now={now}
+              />
+            ) : (
+              <Empty
+                title="Nothing selected"
+                hint={
+                  <>
+                    Pick an instance to see its state, changes and owners. Use{' '}
+                    <Kbd>j</Kbd>
+                    <Kbd>k</Kbd> to move and <Kbd>/</Kbd> to filter.
+                  </>
+                }
+              />
+            )}
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
@@ -364,8 +599,28 @@ export function Panel({
     <Shell
       theme={theme}
       status={status}
+      codeSize={size}
       center={tabs}
-      chrome={chrome}
+      chrome={{
+        ...chrome,
+        actions: (
+          <>
+            {status === 'connected' && (
+              <button
+                className="icon-btn"
+                type="button"
+                aria-pressed={settings}
+                aria-label="Settings and shortcuts"
+                title="Settings and shortcuts (?)"
+                onClick={() => setSettings(!settings)}
+              >
+                <Icon name="settings" />
+              </button>
+            )}
+            {chrome?.actions}
+          </>
+        ),
+      }}
       onKeyDown={onKeyDown}
     >
       {status === 'connected' && outdated.length > 0 && (

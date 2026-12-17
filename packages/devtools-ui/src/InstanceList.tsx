@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import type { ChurnEntry } from '@blac/devtools-connect/client';
 import type { InstanceMeta } from '@blac/devtools-connect/protocol';
 import { StatusBadges } from './Inspector';
@@ -38,14 +38,16 @@ const matches = (meta: InstanceMeta, query: string) =>
   ].some((text) => text.toLowerCase().includes(query));
 
 /** Classes with short-lived instances in the last 10s, most first. */
-function churning(churn: ChurnEntry[], now: number) {
+export function churning(churn: ChurnEntry[], now: number) {
   const counts = new Map<string, number>();
   for (let i = churn.length - 1; i >= 0; i--) {
     const { className, at, count } = churn[i];
     if (now - at > CHURN_WINDOW_MS) break;
     counts.set(className, (counts.get(className) ?? 0) + count);
   }
-  return [...counts].sort((a, b) => b[1] - a[1]);
+  return [...counts]
+    .filter(([, count]) => count >= 3)
+    .sort((a, b) => b[1] - a[1]);
 }
 
 const lastEvent = (meta: InstanceMeta) =>
@@ -54,7 +56,7 @@ const lastEvent = (meta: InstanceMeta) =>
     : { verb: 'changed', at: meta.updatedAt };
 
 /** One instance. A child of a group drops the class it shares. */
-function Row({
+const Row = memo(function Row({
   meta,
   selected,
   onSelect,
@@ -116,8 +118,8 @@ function Row({
             >
               v{meta.version}
             </span>
-            {' · '}
-            <span className="num" title={status}>
+            <span className="num row-time" title={status}>
+              {' · '}
               {time(at)}
             </span>
           </span>
@@ -134,7 +136,7 @@ function Row({
       </button>
     </div>
   );
-}
+});
 
 function GroupHeader({
   className,
@@ -300,7 +302,7 @@ export function InstanceList({
                   .slice(0, limit)
                   .map((meta) => (
                     <Row
-                      key={meta.id}
+                      key={meta.generation ?? meta.id}
                       meta={meta}
                       selected={meta.id === selectedId}
                       onSelect={onSelect}

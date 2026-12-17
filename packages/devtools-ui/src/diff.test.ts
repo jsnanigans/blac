@@ -1,6 +1,21 @@
-import { diff } from './diff';
+import { compare } from './diff';
+
+const diff = (...args: Parameters<typeof compare>) => compare(...args).changes;
 
 describe('diff', () => {
+  it('distinguishes dotted keys from nested fields and handles inherited names', () => {
+    expect(
+      diff({}, { 'a.b': 1, toString: 2 }).map((c) => [c.kind, c.path]),
+    ).toEqual([
+      ['added', '["a.b"]'],
+      ['added', 'toString'],
+    ]);
+  });
+
+  it('reports incomplete snapshots even if their visible data matches', () => {
+    const state = { items: [1, { __type: 'Truncated', total: 200 }] };
+    expect(compare(state, state)).toMatchObject({ changes: [], partial: true });
+  });
   it('reports added, removed and changed paths', () => {
     expect(
       diff(
@@ -25,5 +40,6 @@ describe('diff', () => {
     const wide = (n: number) =>
       Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`k${i}`, n]));
     expect(diff(wide(1), wide(2))).toHaveLength(100);
+    expect(compare(wide(1), wide(2)).limited).toBe(true);
   });
 });

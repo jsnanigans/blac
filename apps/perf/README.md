@@ -165,3 +165,9 @@ update strategy.
   Ratios pair round medians with Zustand. At six or more rounds the report
   includes pointwise sign-test intervals for independent paired rounds.
   Use multiple seeds before ranking.
+
+## DevTools overhead
+
+Run `node apps/perf/devtools.mjs` from the workspace root with local Chrome installed. Set `CHROME_PATH` to use a specific Chromium executable. The script starts a local Vite examples server and uses a fresh page per case.
+
+Each run creates 1,000 keyed instances, preloads 50 versions and performs 1,000 microtask-separated updates followed by 30 frame-paced updates. Compare an uninstalled agent, a closed panel, an idle panel, an active selection and an active selection with an 80 KiB array. Output includes update time, elapsed time through three animation frames, frame-paced duration, message counts and serialized history sizes, observed long tasks and the change in JS heap after collection. Selection time includes the same three-frame wait. Repeat runs on the same machine before drawing timing conclusions.

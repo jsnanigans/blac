@@ -39,6 +39,49 @@ afterEach(() => {
 });
 
 describe('createPanelTransport', () => {
+  it('only accepts well-formed agent messages from the current port', () => {
+    const transport = createPanelTransport('blac-panel:1');
+    const received = vi.fn();
+    transport.onMessage(received);
+    const envelope = { session: 'a', seq: 1 };
+    const welcome = {
+      ...envelope,
+      t: 'welcome',
+      protocol: PROTOCOL_VERSION,
+      instances: [],
+    };
+    ports[0].fire('message', welcome);
+    ports[0].fire('message', {
+      ...welcome,
+      instances: [{ id: 'a', status: { refs: 5 } }],
+    });
+    ports[0].fire('message', {
+      ...envelope,
+      t: 'changed',
+      id: 'a',
+      version: 2,
+      at: 0,
+      paths: [{}],
+    });
+    ports[0].fire('message', {
+      ...envelope,
+      t: 'history',
+      id: 'a',
+      entries: [
+        {
+          version: 1,
+          at: 0,
+          paths: 'all',
+          state: { __type: 'Map', entries: 7 },
+        },
+      ],
+    });
+    ports[0].fire('message', null);
+    transport.close();
+    ports[0].fire('message', welcome);
+    expect(received.mock.calls).toEqual([[welcome]]);
+  });
+
   it('reconnects after the port drops and announces bye, then ready', () => {
     vi.useFakeTimers();
     const transport = createPanelTransport('blac-panel:1');

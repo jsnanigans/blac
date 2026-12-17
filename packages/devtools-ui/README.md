@@ -16,15 +16,34 @@ pnpm add @blac/devtools-ui @blac/devtools-connect
 
 ## In-app overlay
 
-Install the agent (see `@blac/devtools-connect`), then render the overlay once:
+Install the [agent](../devtools-connect/README.md) before the first render. Load the overlay in development alongside the app.
 
 ```tsx
-import { BlacDevtoolsUi } from '@blac/devtools-ui';
+let overlay;
+if (import.meta.env.DEV) {
+  const { BlacDevtoolsUi } = await import('@blac/devtools-ui');
+  overlay = <BlacDevtoolsUi />;
+}
 
-<BlacDevtoolsUi />;
+root.render(
+  <>
+    <App />
+    {overlay}
+  </>,
+);
 ```
 
-Toggle with `Alt+D` or `window.dispatchEvent(new CustomEvent('blac-devtools-toggle'))`. The overlay is a draggable, resizable floating window (position and size persist). Where the browser supports the Document Picture-in-Picture API (Chromium), a pop-out button moves it into a PiP window; closing that window returns it to the page. The overlay connects only while open, picks up an agent installed after it opened, and renders inside a Shadow DOM root. It renders nothing when `process.env.NODE_ENV` is `'production'`; to drop it from production bundles entirely, load it with a dev-only dynamic import (see the [docs](https://blac.42.dog/plugins/devtools)).
+Toggle with `Alt+D` or `window.dispatchEvent(new CustomEvent('blac-devtools-toggle'))`. Drag or resize the panel to set its preferred position and size. Where the browser supports Document Picture-in-Picture, **Pop out** moves the panel into a separate window. Closing the window returns it to the page with the same selection.
+
+The overlay connects only while open, picks up an agent installed after it opened, and renders inside a Shadow DOM root. It renders nothing when `process.env.NODE_ENV` is `'production'`. The development-only import keeps its code out of the production bundle.
+
+## Inspect an update
+
+Use **Instances** to search and pin state paths. Open **History** to step back, compare two versions in **Changes**, then choose **Back to latest** to follow live updates. **Timeline** groups bursts and can pause the display while the agent keeps recording.
+
+**Consumers** explains traced React notifications and lists live layout commits. Enable `traceConsumers` on the development agent before mounting React. **Deps** and **Info** explain subscriptions and ownership. **Issues** links findings to their evidence. Press **?** for shortcuts, recording settings and code text size.
+
+The [DevTools guide](https://blac.42.dog/docs/plugins/devtools) covers setup, data visibility and the example workflows.
 
 ## Custom host
 

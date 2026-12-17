@@ -1,4 +1,4 @@
-import type { LogEntry } from '@blac/devtools-connect/client';
+import type { ActivityBucket, LogEntry } from '@blac/devtools-connect/client';
 import { isTagged, type Wire } from '@blac/devtools-connect/protocol';
 
 export interface Scalar {
@@ -6,8 +6,11 @@ export interface Scalar {
   kind: string;
 }
 
-export const time = (at: number) =>
-  new Date(at).toLocaleTimeString([], { hour12: false });
+const formatter = new Intl.DateTimeFormat(undefined, {
+  timeStyle: 'medium',
+  hour12: false,
+});
+export const time = (at: number) => formatter.format(at);
 
 export const clock = (at: number) =>
   `${time(at)}.${String(new Date(at).getMilliseconds()).padStart(3, '0')}`;
@@ -26,7 +29,7 @@ export function ago(at: number, now: number): string {
 
 export interface LogRow {
   entry: LogEntry;
-  /** Events folded into this row; 1 for a single event. */
+  /** Recorded versions, including events batched by the agent. */
   count: number;
   first: number;
 }
@@ -37,23 +40,38 @@ const BURST_MS = 1000;
  * Newest first, with back-to-back changes of one instance less than a second
  * apart folded into one row.
  */
-export function logRows(log: readonly LogEntry[]): LogRow[] {
+export function logRows(log: readonly LogEntry[], gapAfter?: number): LogRow[] {
   const rows: LogRow[] = [];
   let last: LogRow | undefined;
   for (let i = log.length - 1; i >= 0; i--) {
     const entry = log[i];
+    const count =
+      entry.kind === 'changed' &&
+      entry.version !== undefined &&
+      entry.firstVersion !== undefined
+        ? entry.version - entry.firstVersion + 1
+        : 1;
     if (
       last &&
       entry.kind === 'changed' &&
       last.entry.kind === 'changed' &&
       entry.id === last.entry.id &&
+      !(
+        gapAfter !== undefined &&
+        entry.key <= gapAfter &&
+        last.entry.key > gapAfter
+      ) &&
+      entry.generation === last.entry.generation &&
+      (entry.version === undefined ||
+        last.entry.version === undefined ||
+        entry.version === last.entry.version - last.count) &&
       last.first - entry.at < BURST_MS
     ) {
-      last.count++;
-      last.first = entry.at;
+      last.count += count;
+      last.first = entry.firstAt ?? entry.at;
       continue;
     }
-    last = { entry, count: 1, first: entry.at };
+    last = { entry, count, first: entry.firstAt ?? entry.at };
     rows.push(last);
   }
   return rows;
@@ -129,6 +147,7 @@ export function scalar(value: Wire | undefined): Scalar | undefined {
 
   const special = (text: string) => ({ text, kind: 'special' });
   switch (value.__type) {
+    case 'Object':
     case 'Map':
     case 'Set':
     case 'Error':
@@ -151,6 +170,10 @@ export function scalar(value: Wire | undefined): Scalar | undefined {
     case 'TypedArray':
       return special(`${str(value.name)}(${str(value.length)} bytes)`);
     case 'Truncated':
+      if (value.reason === 'bytes')
+        return special(
+          `Snapshot omitted · ${str(value.total)} bytes exceeds the page limit`,
+        );
       return special(value.total ? `… ${str(value.total)} total` : '…');
     default:
       return special(`[${value.__type}]`);
@@ -161,19 +184,25 @@ export function children(value: Wire): Array<[label: string, child: Wire]> {
   if (Array.isArray(value)) return value.map((v, i) => [String(i), v]);
   if (typeof value !== 'object' || value === null) return [];
   if (!isTagged(value)) return Object.entries(value);
+  if (value.__type === 'Object') return Object.entries(value.fields ?? {});
 
   const more: Array<[string, Wire]> = value.truncated
     ? [['…', { __type: 'Truncated', total: value.truncated }]]
     : [];
   if (value.__type === 'Map') {
-    const entries = (value.entries as Wire[][]) ?? [];
+    const entries = Array.isArray(value.entries)
+      ? value.entries.filter(Array.isArray)
+      : [];
     return [
-      ...entries.map(([k, v]): [string, Wire] => [summary(k), v]),
+      ...entries.map(([k, v], i): [string, Wire] => [
+        k && typeof k === 'object' ? `${summary(k)} #${i}` : summary(k),
+        v,
+      ]),
       ...more,
     ];
   }
   if (value.__type === 'Set') {
-    const values = (value.values as Wire[]) ?? [];
+    const values = Array.isArray(value.values) ? value.values : [];
     return [...values.map((v, i): [string, Wire] => [String(i), v]), ...more];
   }
   return Object.entries(value).filter(([key]) => key !== '__type');
@@ -184,6 +213,7 @@ export function summary(value: Wire | undefined): string {
   if (leaf) return leaf.text;
   if (Array.isArray(value)) return `Array(${value.length})`;
   if (value && typeof value === 'object' && isTagged(value)) {
+    if (value.__type === 'Object') return `{${children(value).length} keys}`;
     if (value.__type === 'Error') {
       return `${str(value.name)}: ${str(value.message)}`;
     }
@@ -204,15 +234,15 @@ export function refKind(refId: string): RefKind {
 
 /** Counts per bin, oldest first, of the times in the `bins * binMs` before `now`. */
 export function histogram(
-  times: readonly number[],
+  times: readonly ActivityBucket[],
   now: number,
   bins: number,
   binMs: number,
 ): number[] {
   const counts: number[] = Array.from({ length: bins }, () => 0);
-  for (const at of times) {
+  for (const { at, count } of times) {
     const bin = Math.floor((now - at) / binMs);
-    if (bin >= 0 && bin < bins) counts[bins - 1 - bin]++;
+    if (bin >= 0 && bin < bins) counts[bins - 1 - bin] += count;
   }
   return counts;
 }

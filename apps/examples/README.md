@@ -7,9 +7,9 @@ workspace. Each route isolates one idea; the numbering matches the folders in
 ## Running
 
 ```bash
-pnpm install
+vp install
 cd apps/examples
-pnpm dev
+vp dev
 ```
 
 Then open http://localhost:3002.
@@ -57,22 +57,26 @@ it to, that component read a path it did not need.
 
 ## DevTools
 
-DevTools are enabled in development. Press **Alt+D** for the in-app overlay
-(search, state diffs, draggable window), or install the
-[extension](../devtools-extension) for a Chrome DevTools panel. Both show the same
-data and work simultaneously.
+In development, choose **Toggle BlaC DevTools** or press **Alt+D**. The [Chrome extension](../devtools-extension) can inspect a different instance at the same time. Both use the same agent.
+
+To try the extension locally, run `vp run build` at the workspace root, then `vp run build:app` in `apps/devtools-extension`. Load that directory as an unpacked extension in Chrome, reload the examples page and open **BlaC** in Chrome DevTools.
+
+- In **Tracking Lab**, open `TrackingBloc` → **Consumers**, then click **cycle city**. Look for the notification that matched `user.address.city`.
+- In **Cross-Bloc Tracking**, open `FxRateBloc` → **Deps**, then click **Freeze FX rate**. The receipt stops listening while `CheckoutBloc` keeps its registry link.
+- In **Timeline**, open a change, pick an earlier baseline in **Changes**, then use **Back to latest** to resume following the instance.
+
+Production builds omit the launcher, agent and panel.
 
 ## Tests
 
-`src/examples/13-testing/CheckoutCubit.test.ts` is a working example of testing a
-bloc without React. `src/__tests__/testing-utils/` covers the helpers themselves.
+`src/devtools.test.tsx` checks notifications, commits and dependency ownership against real React subscriptions.
+`src/examples/13-testing/CheckoutCubit.test.ts` covers testing a bloc without React.
 
 ```bash
-pnpm test
+vp run test
 ```
 
-> Vitest resolves from the workspace root; run `pnpm install` at the repo root
-> first if the binary is missing.
+Run `vp install` at the workspace root first.
 
 ## Learn more
 

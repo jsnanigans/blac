@@ -35,6 +35,26 @@ export type Paths = string[] | 'all';
 
 export type HydrationStatus = 'idle' | 'hydrating' | 'hydrated' | 'error';
 
+export interface ConsumerInfo {
+  id: string;
+  name?: string;
+  mode: 'track' | 'select' | 'dependency';
+  paths: Paths;
+  commits: number;
+  notifications: number;
+}
+
+export interface ConsumerTrace extends ConsumerInfo {
+  outcome: 'notified' | 'skipped' | 'unaffected' | 'unknown';
+  matched: string[];
+}
+
+export interface Relationships {
+  dependencies: InstanceIdentity[];
+  dependents: InstanceIdentity[];
+  injected: string[];
+}
+
 /** Ownership and hydration; resent as `status` whenever it changes. */
 export interface InstanceStatus {
   /** Held by refs or dependents. A keepAlive instance survives inactive. */
@@ -45,12 +65,22 @@ export interface InstanceStatus {
   hydration: HydrationStatus;
   hydrationError?: string;
   changedWhileHydrating?: boolean;
+  lastRelease?: { id: string; at: number };
+  heldSince?: Record<string, number>;
+  lastInjection?: { keys: string[]; at: number };
+  consumers?: ConsumerInfo[];
+  relationships?: Relationships;
 }
 
-export interface InstanceMeta {
+export interface InstanceIdentity {
   id: string;
+  /** Unique within a session, even for a key recreated in the same tick. */
+  generation?: number;
   className: string;
   name: string;
+}
+
+export interface InstanceMeta extends InstanceIdentity {
   createdAt: number;
   updatedAt: number;
   /** Number of recorded changes since creation. */
@@ -63,17 +93,27 @@ export interface InstanceMeta {
 }
 
 export interface HistoryEntry {
+  /** UTF-8 bytes for the serialized entry, excluding this field. */
+  bytes?: number;
   version: number;
   at: number;
   paths: Paths;
   state: Wire;
+  consumers?: ConsumerTrace[];
+}
+
+export interface Recording {
+  historySize: number;
+  maxHistoryBytes: number;
+  redacting: boolean;
 }
 
 export type ClientMsg =
   | { t: 'hello'; protocol: number }
   /** Stream new history entries of this instance (one at a time). */
-  | { t: 'watch'; id: string | null }
-  | { t: 'history'; id: string }
+  | { t: 'watch'; id: string | null; generation?: number }
+  | { t: 'history'; id: string; generation?: number; before?: number }
+  | { t: 'relationships'; id: string; generation?: number }
   | { t: 'snapshot' }
   | { t: 'bye' };
 
@@ -94,6 +134,10 @@ export type AgentMsg =
       protocol: number;
       /** `CONNECT_VERSION`; missing from agents before 2.0.26. */
       version?: string;
+      consoleEnabled?: boolean;
+      traceConsumers?: boolean;
+      relationships?: boolean;
+      recording?: Recording;
       instances: InstanceMeta[];
     })
   | (Sequenced & { t: 'snapshot'; instances: InstanceMeta[] })
@@ -101,6 +145,8 @@ export type AgentMsg =
   | (Sequenced & {
       t: 'changed';
       id: string;
+      firstVersion?: number;
+      firstAt?: number;
       version: number;
       at: number;
       /** Union of the paths of every change since the last `changed`. */
@@ -116,10 +162,16 @@ export type AgentMsg =
   /** Sent only by older agents, which kept disposed instances listed. */
   | (Sequenced & { t: 'removed'; id: string })
   /**
-   * Recorded changes, oldest first: the whole ring in reply to `history`,
-   * then each new change of the watched instance.
+   * Recorded changes, oldest first. Request an earlier page using the
+   * first received version as the exclusive upper bound.
    */
-  | (Sequenced & { t: 'history'; id: string; entries: HistoryEntry[] });
+  | (Sequenced & {
+      t: 'history';
+      id: string;
+      generation?: number;
+      oldestVersion?: number;
+      entries: HistoryEntry[];
+    });
 
 export type SequencedAgentMsg = Extract<AgentMsg, { seq: number }>;
 

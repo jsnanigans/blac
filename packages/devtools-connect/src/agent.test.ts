@@ -11,7 +11,10 @@ import { getPluginManager } from '@blac/core/plugins';
 import { DevToolsAgent } from './agent';
 import { serialize } from './serialize';
 import { DevToolsClient } from './client';
-import { createMemoryTransportPair } from './transport';
+import {
+  createMemoryTransportPair,
+  createWindowAgentTransport,
+} from './transport';
 import { CONNECT_VERSION, PROTOCOL_VERSION, type AgentMsg } from './protocol';
 
 class CounterCubit extends Cubit<{ count: number }> {
@@ -82,6 +85,93 @@ afterEach(() => {
 });
 
 describe('agent + client', () => {
+  it('distinguishes owners of same-named classes that share the same registry id', async () => {
+    const Left = class Shared extends CounterCubit {};
+    const Right = class Shared extends CounterCubit {};
+    const left = acquire(Left, { refId: 'left' } as never);
+    const right = acquire(Right, { refId: 'right' } as never);
+    expect(left.$blac.id).toBe(right.$blac.id);
+    const { client } = connect();
+    const { instances } = await snapshot(client);
+    expect(instances.map((i) => i.status?.refs)).toEqual([['left'], ['right']]);
+    expect(instances[0].id).not.toBe(instances[1].id);
+  });
+
+  it('rejects malformed or cross-frame window requests', () => {
+    const receive = vi.fn();
+    const off = createWindowAgentTransport().onMessage(receive);
+    const post = (msg: unknown, source: Window | null = window) =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source,
+          data: { source: 'blac-devtools-client', msg },
+        }),
+      );
+    post({ t: 'history', id: {}, before: -1 });
+    post({ t: 'hello', protocol: 1 }, null);
+    post({ t: 'history', id: 'a', generation: 1, before: 4 });
+    off();
+    expect(receive.mock.calls).toEqual([
+      [{ t: 'history', id: 'a', generation: 1, before: 4 }],
+    ]);
+  });
+
+  it('pages history newest first within a byte budget, including streamed updates', async () => {
+    getPluginManager().clear();
+    agent = new DevToolsAgent({ historySize: 5, maxHistoryBytes: 1024 });
+    getPluginManager().install(agent);
+    class Large extends Cubit<{ text: string }> {
+      constructor() {
+        super({ text: '' });
+      }
+    }
+    const cubit = acquire(Large);
+    const sizes: number[] = [];
+    const { client } = connect((msg) => {
+      if (msg.t === 'history')
+        sizes.push(new TextEncoder().encode(JSON.stringify(msg)).length);
+      return msg;
+    });
+    for (let i = 1; i <= 5; i++) {
+      cubit.patch({ text: 'é'.repeat(250) + i });
+      await Promise.resolve();
+    }
+    await frame();
+    client.select(cubit.$blac.id);
+    expect((await snapshot(client)).history.map((e) => e.version)).toEqual([5]);
+    client.loadEarlier();
+    expect((await snapshot(client)).history.map((e) => e.version)).toEqual([
+      4, 5,
+    ]);
+    cubit.patch({ text: 'x'.repeat(3000) });
+    await frame();
+    expect((await snapshot(client)).history[2].state).toMatchObject({
+      __type: 'Truncated',
+    });
+    client.loadEarlier();
+    client.loadEarlier();
+    expect((await snapshot(client)).history.map((e) => e.version)).toEqual([
+      2, 3, 4, 5, 6,
+    ]);
+    expect(client.getSnapshot().canLoadEarlier).toBe(false);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(1024);
+  });
+
+  it('keeps a historical selection detached after a missed disposal and resync', async () => {
+    const cubit = acquire(CounterCubit);
+    const { client } = connect((msg) => (msg.t === 'disposed' ? null : msg));
+    const first = (await snapshot(client)).instances[0];
+    client.select(cubit.$blac.id, first);
+    release(CounterCubit);
+    acquire(CounterCubit);
+    await frame();
+    const state = await snapshot(client);
+    expect(state.gapAfter).toBeDefined();
+    expect(state.unavailable?.generation).toBe(first.generation);
+    expect(state.history).toEqual([]);
+    expect(state.instances[0].generation).not.toBe(first.generation);
+  });
+
   it('does no serialization or sending before a client says hello', async () => {
     const send = vi.fn();
     const { agent: transport } = createMemoryTransportPair();
@@ -170,6 +260,44 @@ describe('agent + client', () => {
     expect(state.history.map((h) => h.version)).toEqual([0]);
   });
 
+  it('counts recorded versions through batching, creation and log clearing', async () => {
+    const { client } = connect();
+    const cubit = acquire(CounterCubit);
+    cubit.inc();
+    await vi.advanceTimersByTimeAsync(1);
+    cubit.inc();
+    await frame();
+    expect(client.getSnapshot().log[1]).toMatchObject({
+      kind: 'changed',
+      firstVersion: 1,
+      version: 2,
+    });
+    client.clearLog();
+    const state = await snapshot(client);
+    expect(state.log).toEqual([]);
+    expect(state.instances[0].activity?.reduce((n, b) => n + b.count, 0)).toBe(
+      2,
+    );
+  });
+
+  it('never inspects a replacement when opening a past lifetime', async () => {
+    acquire(CounterCubit);
+    const { client } = connect();
+    const old = (await snapshot(client)).instances[0];
+    client.select(old.id, old);
+    release(CounterCubit);
+    acquire(CounterCubit);
+    await frame();
+    const state = await snapshot(client);
+    expect(state.instances[0].generation).not.toBe(old.generation);
+    expect(state.unavailable?.generation).toBe(old.generation);
+    expect(state.history).toEqual([]);
+    client.select(old.id);
+    expect((await snapshot(client)).history).toHaveLength(1);
+    client.select(old.id, state.log[0]);
+    expect((await snapshot(client)).history).toEqual([]);
+  });
+
   it('recovers from a sequence gap with a snapshot', async () => {
     let dropNext = false;
     const cubit = acquire(CounterCubit);
@@ -248,6 +376,19 @@ describe('agent + client', () => {
     expect(sent).not.toHaveBeenCalled();
   });
 
+  it('releases the live inventory and loaded snapshots when a transport closes', async () => {
+    const cubit = acquire(CounterCubit);
+    const { client, pair } = connect();
+    client.select(cubit.$blac.id);
+    expect((await snapshot(client)).history).toHaveLength(1);
+    pair.agent.close();
+    expect(await snapshot(client)).toMatchObject({
+      status: 'closed',
+      instances: [],
+      history: [],
+    });
+  });
+
   it('reports lifetime, refs and an idle keepAlive instance', async () => {
     acquire(SessionCubit, { refId: 'shell' } as never);
     const { client } = connect();
@@ -257,6 +398,7 @@ describe('agent + client', () => {
     expect(meta.status).toEqual({
       active: true,
       refs: ['shell'],
+      heldSince: { shell: expect.any(Number) },
       hydration: 'idle',
     });
 
@@ -266,16 +408,69 @@ describe('agent + client', () => {
     expect(meta.status).toMatchObject({ active: false, refs: [] });
   });
 
-  it('exposes the watched instance as $bloc', async () => {
-    const cubit = acquire(CounterCubit);
+  it('redacts args, keyed identifiers and state before transmission', async () => {
+    getPluginManager().clear();
+    agent = new DevToolsAgent({ redact: ['token'] });
+    getPluginManager().install(agent);
+    class PrivateCubit extends Cubit<{ nested: { token: string } }> {
+      constructor() {
+        super({ nested: { token: 'hidden-state' } });
+      }
+    }
+    acquire(PrivateCubit, { args: { token: 'hidden-args' } } as never);
     const { client } = connect();
+    client.select((await snapshot(client)).instances[0].id);
+    const wire = JSON.stringify(await snapshot(client));
+    expect(wire).not.toContain('hidden-');
+    expect(wire).toContain('Redacted');
+    expect((globalThis as { $bloc?: unknown }).$bloc).toBeUndefined();
+  });
+
+  it('exposes $bloc only when opted in and restores the other client on disconnect', async () => {
+    getPluginManager().clear();
+    agent = new DevToolsAgent({ exposeToConsole: true });
+    getPluginManager().install(agent);
+    const cubit = acquire(CounterCubit);
+    const other = acquire(SessionCubit);
+    const { client } = connect();
+    const second = connect().client;
     await snapshot(client);
     const g = globalThis as { $bloc?: unknown };
 
     client.select(client.getSnapshot().instances[0].id);
     expect(g.$bloc).toBe(cubit);
+    second.select(second.getSnapshot().instances[1].id);
+    expect(g.$bloc).toBe(other);
+    second.close();
+    expect(g.$bloc).toBe(cubit);
     client.select(null);
     expect(g.$bloc).toBeUndefined();
+  });
+
+  it('restores a preexisting console binding after the last selection closes', async () => {
+    getPluginManager().clear();
+    agent = new DevToolsAgent({ exposeToConsole: true });
+    getPluginManager().install(agent);
+    const previous = {};
+    vi.stubGlobal('$bloc', previous);
+    try {
+      const counter = acquire(CounterCubit);
+      const { client } = connect();
+      await snapshot(client);
+      client.select(counter.$blac.id);
+      expect(Reflect.get(globalThis, '$bloc')).toBe(counter);
+      client.close();
+      expect(Reflect.get(globalThis, '$bloc')).toBe(previous);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('starts a new session when the same agent is reinstalled', async () => {
+    const first = await snapshot(connect().client);
+    getPluginManager().clear();
+    getPluginManager().install(agent);
+    expect((await snapshot(connect().client)).session).not.toBe(first.session);
   });
 
   it('counts instances created and disposed within one flush as churn', async () => {

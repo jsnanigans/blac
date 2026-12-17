@@ -25,6 +25,11 @@ describe('ago', () => {
 });
 
 describe('logRows', () => {
+  it('does not fold contiguous versions over a gap in delivery', () => {
+    const log = [entry(1, 'a', 100), entry(2, 'a', 120)];
+    expect(logRows(log, 1)).toHaveLength(2);
+  });
+
   it('folds a burst of one instance and keeps others apart', () => {
     const rows = logRows([
       entry(1, 'a', 0, 'created'),

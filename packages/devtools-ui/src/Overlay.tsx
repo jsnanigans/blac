@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import {
   connectInPage,
   type DevToolsClient,
@@ -27,7 +27,7 @@ const OPEN_KEY = 'blac-devtools-open';
 const BOX_KEY = 'blac-devtools-box';
 const TOGGLE_EVENT = 'blac-devtools-toggle';
 const MIN_W = 320;
-const MIN_H = 160;
+const MIN_H = 300;
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -53,8 +53,8 @@ function isEditable(e: KeyboardEvent): boolean {
  * Connects to the in-page agent, and (re)connects whenever an agent announces
  * itself — e.g. one installed after the overlay opened, or after HMR.
  */
-function useInPageClient(): DevToolsClient | undefined {
-  const [client, setClient] = useState<DevToolsClient>();
+function useInPageClient(): DevToolsClient | undefined | null {
+  const [client, setClient] = useState<DevToolsClient | null | undefined>(null);
   useEffect(() => {
     let current: DevToolsClient | undefined;
     const connect = () => {
@@ -64,7 +64,11 @@ function useInPageClient(): DevToolsClient | undefined {
     };
     const onMessage = (e: MessageEvent) => {
       const data = e.data as { source?: string; msg?: { t?: string } } | null;
-      if (data?.source === WINDOW_AGENT_SOURCE && data.msg?.t === 'ready') {
+      if (
+        e.source === window &&
+        data?.source === WINDOW_AGENT_SOURCE &&
+        data.msg?.t === 'ready'
+      ) {
         connect();
       }
     };
@@ -86,8 +90,8 @@ const clamp = (value: number, min: number, max: number) =>
   Math.min(Math.max(value, min), Math.max(min, max));
 
 function clampBox({ x, y, w, h }: Box): Box {
-  const width = clamp(w, MIN_W, window.innerWidth);
-  const height = clamp(h, MIN_H, window.innerHeight);
+  const width = Math.min(window.innerWidth, Math.max(w, MIN_W));
+  const height = Math.min(window.innerHeight, Math.max(h, MIN_H));
   return {
     w: width,
     h: height,
@@ -98,16 +102,25 @@ function clampBox({ x, y, w, h }: Box): Box {
 
 function readBox(): Box {
   const stored = read(BOX_KEY);
-  const fallback = { x: Infinity, y: Infinity, w: 720, h: 440 };
+  const fallback = {
+    x: window.innerWidth - 720,
+    y: window.innerHeight - 440,
+    w: 720,
+    h: 440,
+  };
   try {
-    return clampBox({ ...fallback, ...(stored ? JSON.parse(stored) : {}) });
+    const box: Box = stored && JSON.parse(stored);
+    if (box && [box.x, box.y, box.w, box.h].every(Number.isFinite)) return box;
   } catch {
-    return clampBox(fallback);
+    return fallback;
   }
+  return fallback;
 }
 
 function Content({ theme, chrome }: { theme: Theme; chrome?: Chrome }) {
   const client = useInPageClient();
+  if (client === null)
+    return <Shell theme={theme} status="connecting" chrome={chrome} />;
   if (client) return <Panel client={client} theme={theme} chrome={chrome} />;
   return (
     <Shell theme={theme} chrome={chrome}>
@@ -120,21 +133,28 @@ function Content({ theme, chrome }: { theme: Theme; chrome?: Chrome }) {
 
 function FloatingWindow({
   theme,
+  detached,
   onPopOut,
   onClose,
 }: {
   theme: Theme;
+  detached: boolean;
   onPopOut: (box: Box) => void;
   onClose: () => void;
 }) {
-  const [box, setBox] = useState(readBox);
+  const [preferred, setPreferred] = useState(readBox);
+  const box = clampBox(preferred);
   const gesture = useRef<{ resize: boolean; x: number; y: number; box: Box }>(
     undefined,
   );
-  useEffect(() => write(BOX_KEY, JSON.stringify(box)), [box]);
+  useEffect(() => {
+    const resize = () => setPreferred((current) => ({ ...current }));
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
 
   const begin = (resize: boolean) => (e: PointerEvent<HTMLElement>) => {
-    if ((e.target as Element).closest('button, input')) return;
+    if ((e.target as Element).closest('button, input, select')) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     gesture.current = { resize, x: e.clientX, y: e.clientY, box };
   };
@@ -144,13 +164,13 @@ function FloatingWindow({
     if (!start || e.buttons !== 1) return;
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
-    setBox(
-      clampBox(
-        start.resize
-          ? { ...start.box, w: start.box.w + dx, h: start.box.h + dy }
-          : { ...start.box, x: start.box.x + dx, y: start.box.y + dy },
-      ),
+    const next = clampBox(
+      start.resize
+        ? { ...start.box, w: start.box.w + dx, h: start.box.h + dy }
+        : { ...start.box, x: start.box.x + dx, y: start.box.y + dy },
     );
+    setPreferred(next);
+    write(BOX_KEY, JSON.stringify(next));
   };
 
   const chrome: Chrome = {
@@ -183,18 +203,24 @@ function FloatingWindow({
 
   return (
     <div
-      className="bd-float"
+      className={detached ? 'bd-pip' : 'bd-float'}
       data-theme={theme}
-      style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+      style={
+        detached
+          ? undefined
+          : { left: box.x, top: box.y, width: box.w, height: box.h }
+      }
     >
-      <Content theme={theme} chrome={chrome} />
-      <div
-        className="bd-grip"
-        role="separator"
-        aria-label="Resize"
-        onPointerDown={begin(true)}
-        onPointerMove={track}
-      />
+      <Content theme={theme} chrome={detached ? undefined : chrome} />
+      {!detached && (
+        <div
+          className="bd-grip"
+          role="separator"
+          aria-label="Resize"
+          onPointerDown={begin(true)}
+          onPointerMove={track}
+        />
+      )}
     </div>
   );
 }
@@ -207,6 +233,7 @@ export function BlacDevtoolsUi(props: BlacDevtoolsUiProps) {
 function Overlay({ theme = 'auto' }: BlacDevtoolsUiProps) {
   const [open, setOpen] = useState(() => read(OPEN_KEY) === '1');
   const [pip, setPip] = useState<Window>();
+  const panel = useRef<{ host: HTMLDivElement; root: Root }>(undefined);
 
   useEffect(() => {
     const toggle = () => setOpen((value) => !value);
@@ -229,50 +256,62 @@ function Overlay({ theme = 'auto' }: BlacDevtoolsUiProps) {
   useEffect(() => write(OPEN_KEY, open ? '1' : '0'), [open]);
 
   useEffect(() => {
-    if (!open) pip?.close();
+    if (!open || !pip) return;
+    return () => {
+      if (!pip.closed) pip.close();
+    };
   }, [open, pip]);
-
-  const popOut = async ({ w, h }: Box) => {
-    const win = await pictureInPicture()?.requestWindow({
-      width: w,
-      height: h,
-    });
-    if (!win) return;
-    win.addEventListener('pagehide', () => setPip(undefined));
-    setPip(win);
-  };
 
   useEffect(() => {
     if (!open) return;
+    const host = document.createElement('div');
+    const mount = document.createElement('div');
+    mount.style.height = '100%';
+    host.attachShadow({ mode: 'open' }).append(mount);
+    const root = createRoot(mount);
+    panel.current = { host, root };
+    return () => {
+      panel.current = undefined;
+      host.remove();
+      queueMicrotask(() => root.unmount());
+    };
+  }, [open]);
+
+  // Move the existing shadow host so popping out keeps the client and selection.
+  useEffect(() => {
+    if (!open || !panel.current) return;
+    const { host, root } = panel.current;
     const doc = pip?.document ?? document;
-    const host = doc.createElement('div');
     host.style.cssText = pip
       ? 'height:100vh'
       : 'position:fixed;inset:0;pointer-events:none;z-index:2147483647';
     if (pip) doc.body.style.margin = '0';
-    const mount = doc.createElement('div');
-    mount.style.height = '100%';
-    host.attachShadow({ mode: 'open' }).append(mount);
     doc.body.append(host);
-
-    const root = createRoot(mount);
-    root.render(
-      pip ? (
-        <div className="bd-pip" data-theme={theme}>
-          <Content theme={theme} />
-        </div>
-      ) : (
-        <FloatingWindow
-          theme={theme}
-          onPopOut={popOut}
-          onClose={() => setOpen(false)}
-        />
-      ),
-    );
-    return () => {
-      host.remove();
-      queueMicrotask(() => root.unmount());
+    const popOut = async ({ w, h }: Box) => {
+      const win = await pictureInPicture()
+        ?.requestWindow({ width: w, height: h })
+        .catch(() => undefined);
+      if (!win) return;
+      if (panel.current?.host !== host) return win.close();
+      win.addEventListener(
+        'pagehide',
+        () => {
+          // Move event listeners back before Chromium discards the PiP document.
+          if (panel.current?.host === host) document.body.append(host);
+          setPip(undefined);
+        },
+        { once: true },
+      );
+      setPip(win);
     };
+    root.render(
+      <FloatingWindow
+        theme={theme}
+        detached={!!pip}
+        onPopOut={popOut}
+        onClose={() => setOpen(false)}
+      />,
+    );
   }, [open, theme, pip]);
 
   return null;

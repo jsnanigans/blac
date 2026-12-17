@@ -1,39 +1,59 @@
 import { useMemo, useState } from 'react';
+import type { ActivityBucket } from '@blac/devtools-connect/client';
 import type {
   HistoryEntry,
+  InstanceIdentity,
   InstanceMeta,
-  Paths,
 } from '@blac/devtools-connect/protocol';
-import { diff } from './diff';
-import {
-  ago,
-  clock,
-  instanceCopy,
-  instanceKey,
-  keyLabel,
-  summary,
-} from './format';
+import { compare, incomplete } from './diff';
+import { ChangesView } from './ChangesView';
+import { ago, clock, instanceCopy, instanceKey, keyLabel } from './format';
 import { InfoView, lifetimeLabel } from './InfoView';
-import { Tree } from './Tree';
-import { ClassMark, Empty, Icon, Segmented, SkeletonRows } from './ui';
+import { ConsumersView } from './ConsumersView';
+import { DependenciesView, subscriptionLinks } from './DependenciesView';
+import { History, type Drawer } from './History';
+import { Tree, useTreeState } from './Tree';
+import {
+  ClassMark,
+  CopyButton,
+  Empty,
+  Icon,
+  Segmented,
+  SkeletonRows,
+} from './ui';
 
-export type View = 'state' | 'changes' | 'history' | 'info';
+export type View = 'state' | 'changes' | 'consumers' | 'deps' | 'info';
 
-export const VIEWS: readonly View[] = ['state', 'changes', 'history', 'info'];
+const VIEWS: readonly View[] = [
+  'state',
+  'changes',
+  'consumers',
+  'deps',
+  'info',
+];
 
 const VIEW_LABEL: Record<View, string> = {
   state: 'State',
   changes: 'Changes',
-  history: 'History',
+  consumers: 'Consumers',
+  deps: 'Deps',
   info: 'Info',
 };
 
 interface Props {
   meta: InstanceMeta;
+  instances: InstanceMeta[];
+  consoleEnabled?: boolean;
+  traceConsumers?: boolean;
+  onRefresh?: () => void;
+  onOpen: (target: InstanceIdentity) => void;
   history: HistoryEntry[];
-  /** Times of this instance's changes still in the log. */
-  changes: readonly number[];
-  /** A recorded version to hold the inspector at; `null` follows the latest. */
+  loadedBytes: number;
+  onLoadEarlier?: () => void;
+  oldestVersion?: number;
+  changes: readonly ActivityBucket[];
+  drawer: Drawer;
+  onDrawer: (value: Drawer) => void;
   pickedVersion: number | null;
   onPick: (version: number | null) => void;
   view: View;
@@ -45,123 +65,165 @@ interface Props {
 const clip = (text: string) =>
   text.length > 80 ? `${text.slice(0, 80)}…` : text;
 
-const pathsText = (paths: Paths) =>
-  paths === 'all' ? 'whole state' : paths.join(', ');
-
-function CopyButton({ text, label }: { text: () => string; label: string }) {
-  const [done, setDone] = useState(false);
-  return (
-    <button
-      type="button"
-      className="icon-btn"
-      aria-label={label}
-      title={label}
-      onClick={() => {
-        void navigator.clipboard?.writeText(text()).then(() => {
-          setDone(true);
-          setTimeout(() => setDone(false), 1200);
-        });
-      }}
-    >
-      <Icon name={done ? 'check' : 'copy'} size={13} />
-    </button>
-  );
-}
-
 export function Inspector({
   meta,
+  instances,
+  consoleEnabled,
+  traceConsumers,
+  onRefresh,
+  onOpen,
   history,
+  loadedBytes,
+  onLoadEarlier,
+  oldestVersion,
   changes: changeTimes,
   pickedVersion,
+  drawer,
+  onDrawer,
   onPick,
   view,
   onView,
   onBack,
   now,
 }: Props) {
-  const found = history.findIndex((e) => e.version === pickedVersion);
-  const index = found >= 0 ? found : history.length - 1;
+  const pinned = pickedVersion !== null;
+  const index = pinned
+    ? history.findIndex((e) => e.version === pickedVersion)
+    : history.length - 1;
   const entry = history[index];
-  const previous = history[index - 1];
-  const pinned =
-    pickedVersion !== null && found >= 0 && index < history.length - 1;
-
-  const changes = useMemo(
-    () => (entry && previous ? diff(previous.state, entry.state) : []),
+  const [baseline, setBaseline] = useState<number | null>(null);
+  const previous =
+    baseline === null
+      ? entry && history[index - 1]?.version === entry.version - 1
+        ? history[index - 1]
+        : undefined
+      : history.find((e) => e.version === baseline);
+  const { changes, limited, partial } = useMemo(
+    () =>
+      entry && previous
+        ? compare(previous.state, entry.state)
+        : {
+            changes: [],
+            limited: false,
+            partial: entry ? incomplete(entry.state) : false,
+          },
     [entry, previous],
   );
-  const marks = useMemo(
-    () => new Map(changes.map((c) => [c.path, c.kind] as const)),
-    [changes],
-  );
+  const tree = useTreeState();
   const key = instanceKey(meta);
   const copy = instanceCopy(meta.id);
+  const args = useMemo(() => JSON.stringify(meta.args), [meta.args]);
+  const canLoad = (version: number) =>
+    onLoadEarlier && oldestVersion !== undefined && version >= oldestVersion;
+  const loadEarlier = (
+    <button
+      type="button"
+      className="btn"
+      data-variant="outline"
+      onClick={onLoadEarlier}
+    >
+      Load earlier versions
+    </button>
+  );
+
+  const missingComparison =
+    !entry || previous ? null : canLoad(baseline ?? entry.version - 1) ? (
+      <Empty title="Comparison needs an earlier version" hint={loadEarlier} />
+    ) : (
+      <Empty
+        title={
+          baseline !== null
+            ? `Baseline v${baseline} expired`
+            : entry.version === 0
+              ? 'Initial state'
+              : 'Previous version unavailable'
+        }
+        hint={
+          baseline !== null
+            ? 'Select another version to compare.'
+            : entry.version === 0
+              ? 'Choose a change to compare it with the initial state.'
+              : `v${entry.version - 1} is no longer in recorded history.`
+        }
+      />
+    );
 
   let body;
-  if (view === 'info') {
-    body = <InfoView meta={meta} changes={changeTimes} now={now} />;
+  if (view === 'deps') {
+    body = (
+      <DependenciesView
+        status={meta.status}
+        subscriptions={subscriptionLinks(meta, instances)}
+        now={now}
+        onOpen={onOpen}
+        onRefresh={onRefresh}
+      />
+    );
+  } else if (view === 'info') {
+    body = (
+      <InfoView
+        meta={meta}
+        loadedVersions={history.length}
+        loadedBytes={loadedBytes}
+        trackedBy={subscriptionLinks(meta, instances).trackedBy}
+        changes={changeTimes}
+        now={now}
+        consoleEnabled={consoleEnabled}
+        onDependencies={() => onView('deps')}
+      />
+    );
+  } else if (pinned && !entry && history.length > 0) {
+    body = canLoad(pickedVersion) ? (
+      <Empty title={`v${pickedVersion} is not loaded`} hint={loadEarlier} />
+    ) : (
+      <Empty
+        title={`v${pickedVersion} expired`}
+        hint={`Available history runs from v${oldestVersion ?? history[0].version} to v${history[history.length - 1].version}. Choose another version or return to live state.`}
+      />
+    );
   } else if (!entry) {
     body = <SkeletonRows count={4} />;
   } else if (view === 'state') {
-    body = <Tree value={entry.state} marks={marks} stamp={entry.version} />;
-  } else if (view === 'changes') {
-    body = !previous ? (
-      <Empty
-        title="First recorded version"
-        hint={`v${entry.version} has nothing earlier to compare with.`}
+    body = (
+      <Tree
+        value={entry.state}
+        changes={changes}
+        limited={limited}
+        partial={partial}
+        previousVersion={previous?.version}
+        missingComparison={missingComparison}
+        state={tree}
       />
+    );
+  } else if (view === 'consumers') {
+    body = (
+      <ConsumersView
+        entry={entry}
+        enabled={traceConsumers}
+        readers={meta.status?.consumers}
+      />
+    );
+  } else {
+    body = !previous ? (
+      missingComparison
     ) : changes.length === 0 ? (
       <Empty
-        title="No differences"
-        hint={`v${entry.version} has the same state as v${previous.version}.`}
+        title={partial ? 'No visible differences' : 'No differences'}
+        hint={
+          partial
+            ? 'Some values were omitted, redacted or truncated.'
+            : `v${entry.version} has the same recorded state as v${previous.version}.`
+        }
       />
     ) : (
       <>
         <p className="caption num">
           v{previous.version} → v{entry.version}
+          {limited && ` · First ${changes.length} differences shown`}
+          {partial && ' · Incomplete snapshots'}
         </p>
-        <ul className="changes">
-          {changes.map((c) => (
-            <li key={c.path} data-kind={c.kind}>
-              <span className="sign" aria-label={c.kind}>
-                {c.kind === 'added' ? '+' : c.kind === 'removed' ? '−' : '~'}
-              </span>
-              <span className="path" title={c.path}>
-                {c.path || '(root)'}
-              </span>
-              <span className="vals">
-                {c.kind !== 'added' && <del>{clip(summary(c.before))}</del>}
-                {c.kind !== 'removed' && <ins>{clip(summary(c.after))}</ins>}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <ChangesView changes={changes} />
       </>
-    );
-  } else {
-    body = (
-      <div className="card" data-list="select">
-        {[...history].reverse().map((e, i) => (
-          <button
-            key={e.version}
-            type="button"
-            className="row"
-            data-row
-            aria-pressed={e === entry}
-            onClick={() => onPick(i === 0 ? null : e.version)}
-          >
-            <span className="row-text">
-              <span className="row-primary num">v{e.version}</span>
-              <span className="row-meta mono" title={pathsText(e.paths)}>
-                {e.version === 0 ? 'initial state' : pathsText(e.paths)}
-              </span>
-            </span>
-            <span className="row-end" title={clock(e.at)}>
-              {ago(e.at, now)}
-            </span>
-          </button>
-        ))}
-      </div>
     );
   }
 
@@ -194,8 +256,8 @@ export function Inspector({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Download recorded history"
-                title="Download recorded history"
+                aria-label="Download loaded history"
+                title={`Download ${history.length} loaded versions`}
                 onClick={() => download(meta, history)}
               >
                 <Icon name="download" size={13} />
@@ -203,25 +265,35 @@ export function Inspector({
             )}
           </span>
         </div>
-        <div className="insp-meta">
+        <div className="insp-meta" data-pinned={pinned ? '' : undefined}>
+          {pinned && (
+            <span
+              role="status"
+              aria-label={
+                entry
+                  ? `Viewing v${pickedVersion}`
+                  : `Requested v${pickedVersion}`
+              }
+              className="badge num"
+              data-tone="warn"
+            >
+              {entry ? 'Viewing' : 'Requested'} v{pickedVersion}
+            </span>
+          )}
+          {pinned && <span className="num">Latest v{meta.version}</span>}
           {meta.keepAlive !== undefined && lifetimeLabel(meta) !== 'shared' && (
             <span className="badge" data-tone="info">
               {lifetimeLabel(meta)}
             </span>
           )}
           {meta.status && <StatusBadges meta={meta} />}
-          <span className="num">v{meta.version}</span>
-          <span>·</span>
-          <span title={clock(meta.createdAt)}>
+          <span className="created" title={clock(meta.createdAt)}>
             created {ago(meta.createdAt, now)}
           </span>
-          {meta.args !== undefined && (
-            <>
-              <span>·</span>
-              <span className="mono" title={JSON.stringify(meta.args)}>
-                args {clip(JSON.stringify(meta.args))}
-              </span>
-            </>
+          {args !== undefined && (
+            <span className="mono args" title={args}>
+              · args {clip(args)}
+            </span>
           )}
         </div>
         <div className="insp-bar">
@@ -232,25 +304,52 @@ export function Inspector({
             onChange={onView}
             render={(v) => VIEW_LABEL[v]}
           />
-          {pinned && entry && (
-            <span className="pinned">
-              <span className="badge" data-tone="warn">
-                Viewing v{entry.version}
-              </span>
-              <button
-                type="button"
-                className="btn"
-                data-variant="outline"
-                title="Back to latest (L)"
-                onClick={() => onPick(null)}
-              >
-                Back to latest
-              </button>
-            </span>
-          )}
         </div>
       </header>
-      <div className="insp-body">{body}</div>
+      <div className="insp-body">
+        {pinned && (view === 'info' || view === 'deps') && (
+          <p className="caption">
+            Showing live metadata. State and Changes remain pinned to v
+            {pickedVersion}.
+          </p>
+        )}
+        {view === 'changes' && history.length > 0 && (
+          <label className="baseline">
+            Compare against
+            <select
+              value={baseline ?? ''}
+              onChange={(e) =>
+                setBaseline(
+                  e.target.value === '' ? null : Number(e.target.value),
+                )
+              }
+            >
+              <option value="">Previous version</option>
+              {baseline !== null && !previous && (
+                <option value={baseline}>
+                  v{baseline} {canLoad(baseline) ? 'not loaded' : 'expired'}
+                </option>
+              )}
+              {[...history].reverse().map((e) => (
+                <option key={e.version} value={e.version}>
+                  v{e.version} · {clock(e.at)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {body}
+      </div>
+      <History
+        history={history}
+        onLoadEarlier={onLoadEarlier}
+        picked={pickedVersion}
+        index={index}
+        drawer={drawer}
+        onDrawer={onDrawer}
+        onPick={onPick}
+        now={now}
+      />
     </>
   );
 }

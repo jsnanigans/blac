@@ -14,6 +14,7 @@ import {
   type PathSet,
 } from '@dirtytalk/structural';
 import { deferRelease } from './deferRelease';
+import { recordCommit, dependencyListener } from './devtools';
 
 export interface DepProxyEntry {
   trackedRef: { current: unknown };
@@ -251,6 +252,7 @@ export class DepSession {
   reconcile(
     registry: StateContainerRegistry,
     capture: RenderDepCapture,
+    options?: { debugName?: string },
   ): boolean {
     let needsRetry = false;
 
@@ -277,6 +279,7 @@ export class DepSession {
         if (!pathSetEquals(existing.consumer.paths, entry.paths)) {
           existing.consumer.setPaths(entry.paths);
         }
+        recordCommit(dep, existing.consumer, this.refId, 'dependency', options);
         if (dep.state !== entry.renderedState) {
           needsRetry = true;
         }
@@ -299,8 +302,11 @@ export class DepSession {
         needsRetry = true;
         continue;
       }
-      const consumer = dep.consume(this.onChange);
+      const consumer = dep.consume(
+        dependencyListener(dep, refId, this.onChange),
+      );
       consumer.setPaths(entry.paths);
+      recordCommit(dep, consumer, refId, 'dependency', options);
       (this.subs ??= new Map()).set(dep, {
         consumer,
         offDispose: dep[ON_DISPOSE](() => {

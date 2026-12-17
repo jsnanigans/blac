@@ -18,8 +18,8 @@
     "preview": "vp preview",
     "deploy": "wrangler pages deploy",
     "deploy:preview": "wrangler pages deploy --branch preview",
-    "test": "vitest run",
-    "test:watch": "vitest --watch"
+    "test": "vp test run",
+    "test:watch": "vp test --watch"
   },
   "keywords": [],
   "author": "",

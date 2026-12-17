@@ -2,6 +2,10 @@ import { useBloc } from '@blac/react';
 import { RenderCounter } from '../../shared/components';
 import { TrackingBloc } from './TrackingBloc';
 
+function useTracking(debugName: string) {
+  return useBloc(TrackingBloc, import.meta.env.DEV ? { debugName } : undefined);
+}
+
 interface ChipProps {
   title: string;
   reads: string;
@@ -48,7 +52,7 @@ function ConsumerChip({ title, reads, value, accent }: ChipProps) {
 }
 
 export function ColorConsumer({ label = 'color' }: { label?: string }) {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking(label);
   return (
     <ConsumerChip
       title={label}
@@ -73,12 +77,12 @@ export function ColorConsumer({ label = 'color' }: { label?: string }) {
 }
 
 export function ThemeConsumer() {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking('ThemeConsumer');
   return <ConsumerChip title="theme" reads="state.theme" value={state.theme} />;
 }
 
 export function VersionConsumer() {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking('VersionConsumer');
   return (
     <ConsumerChip
       title="version"
@@ -89,7 +93,7 @@ export function VersionConsumer() {
 }
 
 export function UserNameConsumer() {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking('UserNameConsumer');
   return (
     <ConsumerChip
       title="user.name"
@@ -100,7 +104,7 @@ export function UserNameConsumer() {
 }
 
 export function UserEmailConsumer() {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking('UserEmailConsumer');
   return (
     <ConsumerChip
       title="user.email"
@@ -111,7 +115,7 @@ export function UserEmailConsumer() {
 }
 
 export function CityConsumer() {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking('CityConsumer');
   return (
     <ConsumerChip
       title="address.city"
@@ -122,7 +126,7 @@ export function CityConsumer() {
 }
 
 export function ZipConsumer() {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking('ZipConsumer');
   return (
     <ConsumerChip
       title="address.zip"
@@ -133,7 +137,7 @@ export function ZipConsumer() {
 }
 
 export function ProfileBioConsumer() {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking('ProfileBioConsumer');
   return (
     <ConsumerChip
       title="profile.bio"
@@ -149,7 +153,7 @@ export function ProfileBioConsumer() {
 }
 
 export function ItemCountConsumer() {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking('ItemCountConsumer');
   return (
     <ConsumerChip
       title="items.length"
@@ -160,7 +164,7 @@ export function ItemCountConsumer() {
 }
 
 export function ItemTitleConsumer({ index }: { index: number }) {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking(`ItemTitleConsumer ${index}`);
   const item = state.items[index];
   return (
     <ConsumerChip
@@ -179,7 +183,7 @@ export function ItemTitleConsumer({ index }: { index: number }) {
 }
 
 export function ItemDoneConsumer({ index }: { index: number }) {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking(`ItemDoneConsumer ${index}`);
   const item = state.items[index];
   return (
     <ConsumerChip
@@ -198,7 +202,7 @@ export function ItemDoneConsumer({ index }: { index: number }) {
 }
 
 export function ItemTitlesConsumer() {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking('ItemTitlesConsumer');
   const titles = state.items.map((item) => item.title);
   return (
     <ConsumerChip
@@ -215,7 +219,7 @@ export function ItemTitlesConsumer() {
 }
 
 export function CompletedGetterConsumer() {
-  const [, bloc] = useBloc(TrackingBloc);
+  const [, bloc] = useTracking('CompletedGetterConsumer');
   return (
     <ConsumerChip
       title="completedCount (getter)"
@@ -227,7 +231,7 @@ export function CompletedGetterConsumer() {
 }
 
 export function MatrixCellConsumer({ row, col }: { row: number; col: number }) {
-  const [state] = useBloc(TrackingBloc);
+  const [state] = useTracking(`Cell ${row},${col}`);
   return (
     <ConsumerChip
       title={`matrix[${row}][${col}]`}
@@ -238,7 +242,7 @@ export function MatrixCellConsumer({ row, col }: { row: number; col: number }) {
 }
 
 export function MatrixSumConsumer() {
-  const [, bloc] = useBloc(TrackingBloc);
+  const [, bloc] = useTracking('MatrixSumConsumer');
   return (
     <ConsumerChip
       title="matrixSum (getter)"
@@ -250,7 +254,7 @@ export function MatrixSumConsumer() {
 }
 
 export function ActionsOnlyConsumer() {
-  const [, bloc] = useBloc(TrackingBloc);
+  const [, bloc] = useTracking('ActionsOnlyConsumer');
   void bloc;
   return (
     <ConsumerChip

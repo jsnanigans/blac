@@ -1,5 +1,9 @@
 import type { ReactNode } from 'react';
-import type { InstanceMeta } from '@blac/devtools-connect/protocol';
+import type { ActivityBucket } from '@blac/devtools-connect/client';
+import type {
+  InstanceIdentity,
+  InstanceMeta,
+} from '@blac/devtools-connect/protocol';
 import { ago, clock, histogram, plural, refKind, type RefKind } from './format';
 
 const BINS = 30;
@@ -30,7 +34,13 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function Activity({ times, now }: { times: readonly number[]; now: number }) {
+function Activity({
+  times,
+  now,
+}: {
+  times: readonly ActivityBucket[];
+  now: number;
+}) {
   const bins = histogram(times, now, BINS, BIN_MS);
   const max = Math.max(1, ...bins);
   const recent = bins.slice(-5).reduce((a, b) => a + b, 0);
@@ -42,7 +52,10 @@ function Activity({ times, now }: { times: readonly number[]; now: number }) {
         width={BINS * 4}
         height={16}
         role="img"
-        aria-label={`${plural(times.length, 'update')} in the log; updates per 2s over the last minute`}
+        aria-label={`${plural(
+          bins.reduce((a, b) => a + b, 0),
+          'version',
+        )} observed over the last minute, grouped per 2s`}
       >
         {bins.map((count, i) => (
           <rect
@@ -63,21 +76,61 @@ function Activity({ times, now }: { times: readonly number[]; now: number }) {
 /** Lifetime, ownership, hydration and activity of one instance. */
 export function InfoView({
   meta,
+  loadedVersions,
+  loadedBytes,
+  trackedBy,
+  consoleEnabled,
+  onDependencies,
   changes,
   now,
 }: {
   meta: InstanceMeta;
-  /** Times of this instance's changes still in the log. */
-  changes: readonly number[];
+  loadedVersions: number;
+  loadedBytes: number;
+  trackedBy: InstanceIdentity[];
+  consoleEnabled?: boolean;
+  onDependencies: () => void;
+  changes: readonly ActivityBucket[];
   now: number;
 }) {
   const { status } = meta;
   const lifetime = lifetimeLabel(meta);
   const refs = status?.refs ?? [];
+  const names = new Map(
+    status?.consumers?.map((reader) => [reader.id, reader.name]),
+  );
+  const owners = status?.relationships?.dependents ?? [];
 
   return (
     <div className="info">
+      {status && (
+        <div className="why">
+          <p className="section-title">Why alive?</p>
+          <p>
+            {meta.keepAlive
+              ? 'Kept alive by policy, even after the last release.'
+              : status.active
+                ? 'Owned by active references or other blocs.'
+                : 'No active owners reported.'}
+          </p>
+          {owners.length > 0 && (
+            <button className="btn" type="button" onClick={onDependencies}>
+              Held by {owners.map((o) => o.className).join(', ')} →
+            </button>
+          )}
+          {trackedBy.length > 0 && (
+            <button className="btn" type="button" onClick={onDependencies}>
+              Tracked via {trackedBy.map((o) => o.className).join(', ')} →
+            </button>
+          )}
+        </div>
+      )}
       <dl className="facts">
+        {meta.args !== undefined && (
+          <Fact label="Arguments">
+            <span className="mono">{JSON.stringify(meta.args)}</span>
+          </Fact>
+        )}
         <Fact label="Lifetime">
           <span
             className="badge"
@@ -105,28 +158,39 @@ export function InfoView({
             )}
           </Fact>
         )}
-        {status && status.hydration !== 'idle' && (
-          <Fact label="Hydration">
-            <span
-              className="badge"
-              data-tone={
-                status.hydration === 'error'
-                  ? 'danger'
-                  : status.hydration === 'hydrating'
-                    ? 'info'
-                    : undefined
-              }
-            >
-              {status.hydration}
-            </span>
-            {status.hydrationError && (
-              <span className="mono"> {status.hydrationError}</span>
-            )}
-            {status.changedWhileHydrating && (
-              <span className="muted"> · changed while hydrating</span>
-            )}
+        {status?.lastRelease && (
+          <Fact label="Last release">
+            <code>{status.lastRelease.id}</code> ·{' '}
+            {ago(status.lastRelease.at, now)}
           </Fact>
         )}
+        {status &&
+          (status.hydration !== 'idle' || status.changedWhileHydrating) && (
+            <Fact label="Hydration">
+              <span
+                className="badge"
+                data-tone={
+                  status.hydration === 'error'
+                    ? 'danger'
+                    : status.hydration === 'hydrating'
+                      ? 'info'
+                      : undefined
+                }
+              >
+                {status.hydration}
+              </span>
+              {status.hydrationError && (
+                <span className="mono"> {status.hydrationError}</span>
+              )}
+              {status.changedWhileHydrating && (
+                <span className="muted">
+                  {' '}
+                  · changed while hydrating. Check local edits against restored
+                  state.
+                </span>
+              )}
+            </Fact>
+          )}
         <Fact label="Created">
           <span className="num">{clock(meta.createdAt)}</span>{' '}
           <span className="muted">· {ago(meta.createdAt, now)}</span>
@@ -140,9 +204,26 @@ export function InfoView({
         <Fact label="Activity">
           <Activity times={changes} now={now} />
         </Fact>
+        <Fact label="History">
+          {plural(loadedVersions, 'version')} loaded
+          {loadedBytes > 0 &&
+            ` · ${loadedBytes < 1024 ? `${loadedBytes} B` : `${Math.round(loadedBytes / 1024)} KiB`}`}
+        </Fact>
         <Fact label="Console">
           <span className="muted">
-            The selected instance is <code>$bloc</code> in the page console.
+            {consoleEnabled === undefined ? (
+              'The agent does not report console access.'
+            ) : consoleEnabled ? (
+              <>
+                The last selected live instance is <code>$bloc</code> in the
+                page console.
+              </>
+            ) : (
+              <>
+                Enable <code>exposeToConsole</code> on the agent for unredacted
+                access.
+              </>
+            )}
           </span>
         </Fact>
       </dl>
@@ -166,7 +247,7 @@ export function InfoView({
                   </p>
                   {ids.map((id) => (
                     <p key={id} className="mono" title={id}>
-                      {id}
+                      {names.get(id) ?? id}
                     </p>
                   ))}
                 </div>

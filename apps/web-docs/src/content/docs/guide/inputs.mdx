@@ -111,7 +111,7 @@ const [state, cubit] = useBloc(FileUploadCubit, { args: { ...options, _id } });
 ```
 
 :::caution[No `instanceId` or `autoInstance` option]
-You might reach for `useBloc(C, { args, instanceId })` or `useBloc(C, { args, autoInstance: true })`. **Neither option exists** — `useBloc` accepts only `args`, `select`, `onMount`, and `onUnmount`. Use `@blac({ isolated: true })` or the `useId()` pattern above. See [useBloc](/docs/react/use-bloc) for the complete option list.
+You might reach for `useBloc(C, { args, instanceId })` or `useBloc(C, { args, autoInstance: true })`. Neither option is supported. Use `@blac({ isolated: true })` or the `useId()` pattern above. See [useBloc](/docs/react/use-bloc) for the complete option list.
 :::
 
 ### Args must be serializable

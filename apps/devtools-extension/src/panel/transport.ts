@@ -1,4 +1,5 @@
 import type { ClientTransport } from '@blac/devtools-connect/client';
+import { isAgentMessage } from './validate';
 import {
   PROTOCOL_VERSION,
   type AgentMsg,
@@ -22,7 +23,9 @@ export function createPanelTransport(name: string): ClientTransport {
   const open = () => {
     const current = chrome.runtime.connect({ name });
     port = current;
-    current.onMessage.addListener(emit);
+    current.onMessage.addListener((msg: unknown) => {
+      if (!closed && port === current && isAgentMessage(msg)) emit(msg);
+    });
     current.onDisconnect.addListener(() => {
       if (closed || port !== current) return;
       port = undefined;
@@ -52,6 +55,8 @@ export function createPanelTransport(name: string): ClientTransport {
     close: () => {
       closed = true;
       port?.disconnect();
+      port = undefined;
+      listeners.clear();
     },
   };
 }

@@ -95,6 +95,17 @@ export function App() {
                   </div>
                 </div>
 
+                {import.meta.env.DEV && (
+                  <button
+                    className="ghost site-focus__button"
+                    onClick={() =>
+                      window.dispatchEvent(new Event('blac-devtools-toggle'))
+                    }
+                  >
+                    <span>Toggle BlaC DevTools</span>
+                    <kbd>Alt+D</kbd>
+                  </button>
+                )}
                 <button
                   className="ghost site-focus__button"
                   onClick={() => setShowPerf((current) => !current)}

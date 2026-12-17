@@ -58,7 +58,8 @@ export function useBlocDeps<D extends object>(bloc: StateContainer<any, any, D>,
 export type UseBlocOptions<TBloc extends StateContainerConstructor> = ArgsOption<TBloc> & {
     select?: (state: ExtractState<TBloc>, bloc: InstanceReadonlyState<TBloc>) => unknown[]; /** Callback invoked when this consumer mounts. */
     onMount?: (bloc: InstanceType<TBloc>) => void;
-    onUnmount?: (bloc: InstanceType<TBloc>) => void;
+    onUnmount?: (bloc: InstanceType<TBloc>) => void; /** Optional label for this consumer in development tracing. */
+    debugName?: string;
 };
 
 // @public

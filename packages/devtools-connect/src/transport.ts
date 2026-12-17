@@ -64,6 +64,28 @@ export function createMemoryTransportPair(): {
   };
 }
 
+function clientMessage(msg: unknown): msg is ClientMsg {
+  if (!msg || typeof msg !== 'object') return false;
+  const { t, id, protocol, before, generation } = msg as Record<
+    string,
+    unknown
+  >;
+  if (t === 'hello') return Number.isSafeInteger(protocol);
+  if (t === 'bye' || t === 'snapshot') return true;
+  if (generation !== undefined && !Number.isSafeInteger(generation))
+    return false;
+  if (t === 'watch') return id === null || typeof id === 'string';
+  return (
+    typeof id === 'string' &&
+    (t === 'relationships' ||
+      (t === 'history' &&
+        (before === undefined ||
+          (typeof before === 'number' &&
+            before >= 0 &&
+            Number.isSafeInteger(before)))))
+  );
+}
+
 /** Agent side of the page <-> content-script hop. */
 export function createWindowAgentTransport(
   target: Window = window,
@@ -78,7 +100,7 @@ export function createWindowAgentTransport(
         if (event.source !== target || data?.source !== WINDOW_CLIENT_SOURCE) {
           return;
         }
-        if (typeof data.msg?.t === 'string') cb(data.msg);
+        if (clientMessage(data.msg)) cb(data.msg);
       };
       target.addEventListener('message', handler);
       return () => target.removeEventListener('message', handler);

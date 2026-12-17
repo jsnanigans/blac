@@ -22,6 +22,7 @@ import { useProvidedArgs } from './BlocProvider';
 import { useRegistry } from './RegistryProvider';
 import { buildTrackedProxy } from './buildTrackedProxy';
 import { deferRelease } from './deferRelease';
+import { recordCommit, recordNotification } from './devtools';
 import {
   DepSession,
   RenderDepCapture,
@@ -198,7 +199,7 @@ export function useBloc<
   useLayoutEffect(consumer.mount, NO_DEPS);
   // oxlint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
-    commit(consumer, plan);
+    commit(consumer, plan, options);
   });
 
   return [state, binding.trackedBloc] as UseBlocReturn<T, ExtractState<T>>;
@@ -443,15 +444,20 @@ function detach(consumer: Consumer): void {
   consumer.subscribedTo = null;
 }
 
-function onChange(consumer: Consumer): void {
+function onChange(consumer: Consumer, fromStore = true): void {
   const select = consumer.committedSelect;
   const container = consumer.subscribedTo;
   if (select && container !== null) {
     const next = select(container.state, container);
     const prev = consumer.committedSelection;
-    if (prev !== null && shallowArrayEqual(prev, next)) return;
+    if (prev !== null && shallowArrayEqual(prev, next)) {
+      if (fromStore) recordNotification(container, consumer.primaryRefId, true);
+      return;
+    }
     consumer.committedSelection = next;
   }
+  if (fromStore && container)
+    recordNotification(container, consumer.primaryRefId, false);
   bump(consumer);
 }
 
@@ -501,7 +507,11 @@ function release(consumer: Consumer): void {
   }
 }
 
-function commit(consumer: Consumer, plan: RenderPlan): void {
+function commit(
+  consumer: Consumer,
+  plan: RenderPlan,
+  options?: { debugName?: string },
+): void {
   const { renderDeps } = plan;
   finishTracking(
     plan.binding,
@@ -529,6 +539,14 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
     if (!renderDeps.first) plan.renderDeps = null;
   }
   attach(consumer, live, plan.paths);
+  if (consumer.subscription)
+    recordCommit(
+      live,
+      consumer.subscription,
+      consumer.primaryRefId,
+      plan.select ? 'select' : 'track',
+      options,
+    );
 
   if (plan.select) {
     // Drop any obsolete auto-tracked dep subscriptions and read-memory caches.
@@ -536,13 +554,13 @@ function commit(consumer: Consumer, plan: RenderPlan): void {
     plan.binding.proxyCache = null;
 
     if (live.state !== plan.renderedState) {
-      onChange(consumer);
+      onChange(consumer, false);
     }
     return;
   }
 
   const staleDeps =
-    renderDeps && consumer.deps?.reconcile(plan.registry, renderDeps);
+    renderDeps && consumer.deps?.reconcile(plan.registry, renderDeps, options);
   if (staleDeps || live.state !== plan.renderedState) bump(consumer);
 }
 

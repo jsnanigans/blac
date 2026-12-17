@@ -2,6 +2,73 @@ import { describe, it, expect } from 'vite-plus/test';
 import { serialize } from './serialize';
 
 describe('serialize', () => {
+  it('uses the intrinsic values of built-ins with overridden accessors', () => {
+    let reads = 0;
+    const trap = { get: () => ++reads };
+    const pattern = Object.defineProperties(/a+/gi, {
+      source: trap,
+      global: trap,
+    });
+    const data = Object.defineProperties(new Uint16Array(3), {
+      constructor: trap,
+      byteLength: trap,
+    });
+    const node = Object.defineProperty(
+      document.createElement('p'),
+      'nodeName',
+      trap,
+    );
+    const result = serialize([pattern, data, node]);
+    expect(reads).toBe(0);
+    expect(result).toEqual([
+      { __type: 'RegExp', value: '/a+/gi' },
+      { __type: 'TypedArray', name: 'Uint16Array', length: 6 },
+      { __type: 'DOMNode', nodeName: 'P' },
+    ]);
+  });
+
+  it('does not execute custom collection accessors or serialize raw error fields', () => {
+    let reads = 0;
+    const map = new Map([['secret', 'private']]);
+    Object.defineProperty(map, 'size', {
+      get() {
+        reads++;
+        return 1;
+      },
+    });
+    const error = new Error('failed');
+    Object.defineProperty(error, 'name', { value: { secret: 'private' } });
+    const wire = serialize({ map, error }, {}, new Set(['secret']));
+    expect(reads).toBe(0);
+    expect(JSON.stringify(wire)).not.toContain('private');
+  });
+
+  it('stops collecting wide arrays of primitives at the node limit', () => {
+    const values = Array.from({ length: 64 }, () => Array(64).fill(123));
+    const wire = JSON.stringify(serialize(values, { maxNodes: 20 }));
+    expect(wire.match(/123/g)?.length).toBeLessThanOrEqual(20);
+    expect(wire).toContain('Truncated');
+  });
+
+  it('skips accessors and preserves reserved keys as application data', () => {
+    let reads = 0;
+    const obj = {
+      __type: 'Map',
+      get count() {
+        return ++reads;
+      },
+      ['__proto__']: 3,
+    };
+    expect(serialize(obj)).toEqual({
+      __type: 'Object',
+      fields: {
+        __type: 'Map',
+        count: { __type: 'Accessor' },
+        ['__proto__']: 3,
+      },
+    });
+    expect(reads).toBe(0);
+  });
   it('tags non-JSON values', () => {
     const out = serialize({
       map: new Map([['a', 1]]),
@@ -47,9 +114,10 @@ describe('serialize', () => {
       a: { b: { __type: 'Truncated', total: 0 } },
     });
     const wide = Array.from({ length: 10 }, () => ({ x: 1 }));
-    const out = serialize(wide, { maxNodes: 5, maxBreadth: 10 }) as unknown[];
-    expect(
-      out.filter((v) => (v as { __type?: string }).__type === 'Truncated'),
-    ).toHaveLength(6);
+    expect(serialize(wide, { maxNodes: 5, maxBreadth: 10 })).toEqual([
+      { x: 1 },
+      { x: 1 },
+      { __type: 'Truncated', total: 10 },
+    ]);
   });
 });

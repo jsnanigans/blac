@@ -12,7 +12,8 @@ import {
   type Paths,
   type SequencedAgentMsg,
 } from './protocol';
-import { serialize } from './serialize';
+import { serialize, type SerializeLimits } from './serialize';
+import { Consumers } from './consumers';
 import {
   createWindowAgentTransport,
   type AgentHook,
@@ -22,6 +23,15 @@ import {
 export interface DevToolsAgentConfig {
   /** Recorded changes kept per instance. */
   historySize?: number;
+  /** UTF-8 JSON bytes per history message. Defaults to 1 MiB, minimum 1 KiB. */
+  maxHistoryBytes?: number;
+  /** Capture useBloc interests and notifications for watched instances in development. */
+  traceConsumers?: boolean;
+  /** Field names to mask in state, maps and constructor args. */
+  redact?: readonly string[];
+  /** Allow the page console to access the live, unredacted instance as $bloc. */
+  exposeToConsole?: boolean;
+  limits?: Partial<SerializeLimits>;
 }
 
 type Container = NonNullable<PluginContext['container']>;
@@ -32,6 +42,7 @@ type Body = SequencedAgentMsg extends infer M
   : never;
 
 interface Change {
+  trace?: ReturnType<Consumers['capture']>;
   version: number;
   at: number;
   paths: Paths;
@@ -40,6 +51,7 @@ interface Change {
 
 interface Entry {
   id: string;
+  generation: number;
   /** The core's id, without the `#n` added for a duplicate. */
   baseId: string;
   container: Container;
@@ -53,6 +65,25 @@ interface Entry {
   version: number;
   args: unknown;
   ring: Change[];
+  lastRelease?: InstanceStatus['lastRelease'];
+  heldSince?: Map<string, number>;
+  lastInjection?: InstanceStatus['lastInjection'];
+}
+
+interface Batch {
+  firstVersion: number;
+  firstAt: number;
+  version: number;
+  at: number;
+  paths: Paths;
+}
+
+// Registry IDs can collide across distinct constructors with the same name.
+function registration({ container, baseId, className }: Entry) {
+  const type = container.constructor as Parameters<typeof isKeepAliveClass>[0];
+  const instances = container.$blac.registry.getInstancesMap(type);
+  const record = instances.get(baseId.slice(className.length + 1));
+  return record?.instance === container ? record : undefined;
 }
 
 interface Connection {
@@ -60,17 +91,22 @@ interface Connection {
   active: boolean;
   seq: number;
   watching: string | null;
+  selectionOrder: number;
   /** Last history version sent for `watching`. */
   sent: number;
   created: string[];
-  changed: Map<string, Paths>;
-  disposed: Array<{ id: string; at: number }>;
+  changed: Map<string, Batch>;
+  disposed: Array<{ id: string; at: number; batch?: Batch }>;
   status: Set<string>;
   ephemeral: Map<string, number>;
   off: Array<() => void>;
 }
 
 const FLUSH_MS = 16;
+const newSession = () =>
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const encoder = new TextEncoder();
+const byteSize = (data: unknown) => encoder.encode(JSON.stringify(data)).length;
 /** The page global the selected instance is exposed as. */
 const CONSOLE_GLOBAL = '$bloc';
 
@@ -79,13 +115,6 @@ const mergePaths = (a: Paths | undefined, b: Paths): Paths => {
   if (a === 'all' || b === 'all') return 'all';
   return [...new Set([...a, ...b])];
 };
-
-const toEntry = (change: Change): HistoryEntry => ({
-  version: change.version,
-  at: change.at,
-  paths: change.paths,
-  state: serialize(change.state),
-});
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
@@ -117,7 +146,11 @@ function decodePaths(
   }
   if (!isObject(prev) || !isObject(next)) return 'all';
   const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
-  const changed = [...keys].filter((key) => !Object.is(prev[key], next[key]));
+  const changed = [...keys].filter((key) => {
+    const left = Object.getOwnPropertyDescriptor(prev, key);
+    const right = Object.getOwnPropertyDescriptor(next, key);
+    return !left || !right || !Object.is(left.value, right.value);
+  });
   return changed.length > 0 ? changed : 'all';
 }
 
@@ -129,24 +162,122 @@ export class DevToolsAgent implements BlacPlugin {
   readonly name = 'DevToolsAgent';
   readonly version = '3.0.0';
 
-  private readonly session = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  private session = newSession();
   private readonly historySize: number;
-  private readonly byContainer = new WeakMap<object, Entry>();
+  private readonly maxHistoryBytes: number;
+  private byContainer = new WeakMap<object, Entry>();
   private readonly byId = new Map<string, Entry>();
   private readonly connections = new Set<Connection>();
-  private hook: AgentHook | undefined;
+  private hook?: AgentHook & { react?: Pick<Consumers, 'commit' | 'notify'> };
+  private consumers?: Consumers;
+  private previousConsole?: PropertyDescriptor;
   private ctx: PluginContext | undefined;
   private exposed: Container | undefined;
+  private selectionOrder = 0;
+  private readonly redact?: ReadonlySet<string>;
   private duplicates = 0;
+  private generation = 0;
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(config: DevToolsAgentConfig = {}) {
-    this.historySize = config.historySize ?? 50;
+  constructor(private readonly config: DevToolsAgentConfig = {}) {
+    this.historySize =
+      config.historySize !== undefined && Number.isFinite(config.historySize)
+        ? Math.max(1, Math.floor(config.historySize))
+        : 50;
+    this.maxHistoryBytes =
+      config.maxHistoryBytes !== undefined &&
+      Number.isFinite(config.maxHistoryBytes)
+        ? Math.max(1024, Math.floor(config.maxHistoryBytes))
+        : 1024 * 1024;
+    if (config.redact?.length) this.redact = new Set(config.redact);
+  }
+
+  private sendHistory(
+    conn: Connection,
+    entry: Entry,
+    after = -1,
+    before = Infinity,
+  ): void {
+    const entries: HistoryEntry[] = [];
+    const body = {
+      t: 'history' as const,
+      id: entry.id,
+      generation: entry.generation,
+      oldestVersion: entry.ring[0].version,
+      entries,
+    };
+    let remaining =
+      this.maxHistoryBytes -
+      byteSize({ ...body, session: this.session, seq: conn.seq + 1 });
+    for (let i = entry.ring.length - 1; i >= 0; i--) {
+      const change = entry.ring[i];
+      if (change.version >= before) continue;
+      if (change.version <= after) break;
+      const { version, at, paths } = change;
+      let snapshot: HistoryEntry = {
+        version,
+        at,
+        paths,
+        state: serialize(change.state, this.config.limits, this.redact),
+        ...(change.trace && { consumers: change.trace() }),
+      };
+      snapshot.bytes = byteSize(snapshot);
+      let cost =
+        snapshot.bytes + String(snapshot.bytes).length + ',"bytes":'.length;
+      if (cost > remaining) {
+        if (entries.length) break;
+        snapshot = {
+          version,
+          at,
+          paths: 'all',
+          state: {
+            __type: 'Truncated',
+            reason: 'bytes',
+            total: snapshot.bytes,
+          },
+        };
+        snapshot.bytes = byteSize(snapshot);
+        cost = byteSize(snapshot);
+      }
+      entries.push(snapshot);
+      remaining -= cost + 1;
+    }
+    if (entries.length || after < 0) {
+      entries.reverse();
+      this.send(conn, body);
+    }
   }
 
   onInstall(ctx: PluginContext): void {
     this.ctx = ctx;
-    this.hook = { connect: (transport) => this.connect(transport) };
+    const react = this.config.traceConsumers
+      ? new Consumers(
+          (container) => {
+            const entry = this.byContainer.get(container);
+            if (entry)
+              for (const conn of this.connections)
+                if (conn.watching === entry.id) return true;
+            return false;
+          },
+          (container) => {
+            const entry = this.byContainer.get(container);
+            if (!entry) return;
+            for (const conn of this.connections)
+              if (conn.watching === entry.id) conn.status.add(entry.id);
+            this.scheduleFlush();
+          },
+        )
+      : undefined;
+    this.consumers = react;
+    this.hook = {
+      connect: (transport) => this.connect(transport),
+      react: react && {
+        commit: (container, ...args) => {
+          if (this.byContainer.has(container)) react.commit(container, ...args);
+        },
+        notify: react.notify.bind(react),
+      },
+    };
     (globalThis as Record<symbol, unknown>)[AGENT_HOOK] = this.hook;
     if (typeof window === 'undefined') return;
     const transport = createWindowAgentTransport();
@@ -163,7 +294,13 @@ export class DevToolsAgent implements BlacPlugin {
     this.flushTimer = undefined;
     const g = globalThis as Record<symbol, unknown>;
     if (g[AGENT_HOOK] === this.hook) delete g[AGENT_HOOK];
-    this.expose(undefined);
+    this.session = newSession();
+    this.byId.clear();
+    this.byContainer = new WeakMap();
+    this.consumers = undefined;
+    this.hook = undefined;
+    this.ctx = undefined;
+    this.syncConsole();
   }
 
   onCreated(ctx: PluginContext): void {
@@ -172,19 +309,25 @@ export class DevToolsAgent implements BlacPlugin {
 
     const meta = ctx.getInstanceMetadata(container);
     const baseId = meta.id;
-    const id = this.byId.has(baseId)
-      ? `${baseId}#${++this.duplicates}`
-      : baseId;
+    const generation = ++this.generation;
+    const publicId =
+      (this.redact && meta.args !== undefined) ||
+      baseId.length > this.maxHistoryBytes / 12
+        ? `${meta.className.slice(0, 40)}:private-${generation}`
+        : baseId;
+    let id = publicId;
+    while (this.byId.has(id)) id = `${publicId}#${++this.duplicates}`;
     const Type = container.constructor as Parameters<
       typeof isKeepAliveClass
     >[0];
     const entry: Entry = {
       id,
+      generation,
       baseId,
       container,
       keepAlive: isKeepAliveClass(Type),
       isolated: isIsolatedClass(Type),
-      active: ctx.getRefIds(baseId).length > 0,
+      active: false,
       className: meta.className,
       name: meta.name,
       createdAt: meta.createdAt,
@@ -226,15 +369,26 @@ export class DevToolsAgent implements BlacPlugin {
       at,
       paths: decoded,
       state: next,
+      trace: this.consumers?.capture(container, next, decoded),
     });
     if (entry.ring.length > this.historySize) entry.ring.shift();
 
     for (const conn of this.connections) {
       if (!conn.active) continue;
-      conn.changed.set(
-        entry.id,
-        mergePaths(conn.changed.get(entry.id), decoded),
-      );
+      const batch = conn.changed.get(entry.id);
+      if (batch) {
+        batch.paths = mergePaths(batch.paths, decoded);
+        batch.at = at;
+        batch.version = entry.version;
+      } else {
+        conn.changed.set(entry.id, {
+          firstVersion: entry.version,
+          firstAt: at,
+          version: entry.version,
+          at,
+          paths: decoded,
+        });
+      }
     }
     this.scheduleFlush();
   }
@@ -247,10 +401,11 @@ export class DevToolsAgent implements BlacPlugin {
 
     this.byContainer.delete(container);
     this.byId.delete(entry.id);
-    if (this.exposed === container) this.expose(undefined);
     const at = Date.now();
     for (const conn of this.connections) {
       if (!conn.active) continue;
+      if (conn.watching === entry.id) conn.watching = null;
+      const batch = conn.changed.get(entry.id);
       conn.changed.delete(entry.id);
       conn.status.delete(entry.id);
       const pending = conn.created.indexOf(entry.id);
@@ -259,8 +414,9 @@ export class DevToolsAgent implements BlacPlugin {
         conn.created.splice(pending, 1);
         const { className } = entry;
         conn.ephemeral.set(className, (conn.ephemeral.get(className) ?? 0) + 1);
-      } else conn.disposed.push({ id: entry.id, at });
+      } else conn.disposed.push({ id: entry.id, at, batch });
     }
+    if (this.exposed === container) this.syncConsole();
     this.scheduleFlush();
   }
 
@@ -272,11 +428,48 @@ export class DevToolsAgent implements BlacPlugin {
     this.setActive(ctx, false);
   }
 
-  onRefAcquired(ctx: PluginContext): void {
+  onRefAcquired(ctx: PluginContext, id: string): void {
+    const entry = ctx.container && this.byContainer.get(ctx.container);
+    if (
+      entry &&
+      !id.startsWith('useBloc@') &&
+      !id.startsWith('_watch_') &&
+      !entry.heldSince?.has(id)
+    )
+      (entry.heldSince ??= new Map()).set(id, Date.now());
     this.statusChanged(ctx);
   }
 
-  onRefReleased(ctx: PluginContext): void {
+  onRefReleased(ctx: PluginContext, id: string): void {
+    const container = ctx.container;
+    const entry = container && this.byContainer.get(container);
+    if (!container || !entry) return;
+    entry.lastRelease = { id, at: Date.now() };
+    if (
+      (this.consumers || entry.heldSince?.has(id)) &&
+      !(
+        registration(entry)?.refs.has(id) ??
+        ctx.getRefIds(entry.baseId).includes(id)
+      )
+    ) {
+      this.consumers?.release(container, id);
+      entry.heldSince?.delete(id);
+    }
+    this.statusChanged(ctx);
+  }
+
+  onDepsChanged(
+    ctx: PluginContext,
+    previous: Readonly<Record<string, unknown>>,
+    current: Readonly<Record<string, unknown>>,
+  ): void {
+    const entry = ctx.container && this.byContainer.get(ctx.container);
+    if (!entry) return;
+    const keys = new Set([...Object.keys(previous), ...Object.keys(current)]);
+    entry.lastInjection = {
+      at: Date.now(),
+      keys: [...keys].filter((k) => !Object.is(previous[k], current[k])),
+    };
     this.statusChanged(ctx);
   }
 
@@ -307,6 +500,7 @@ export class DevToolsAgent implements BlacPlugin {
       active: false,
       seq: 0,
       watching: null,
+      selectionOrder: 0,
       sent: 0,
       created: [],
       changed: new Map(),
@@ -332,6 +526,14 @@ export class DevToolsAgent implements BlacPlugin {
           t: 'welcome',
           protocol: PROTOCOL_VERSION,
           version: CONNECT_VERSION,
+          consoleEnabled: !!this.config.exposeToConsole,
+          traceConsumers: !!this.config.traceConsumers,
+          relationships: true,
+          recording: {
+            historySize: this.historySize,
+            maxHistoryBytes: this.maxHistoryBytes,
+            redacting: !!this.redact,
+          },
           instances: compatible ? this.allMeta() : [],
         });
         break;
@@ -339,17 +541,43 @@ export class DevToolsAgent implements BlacPlugin {
       case 'bye':
         this.reset(conn, false);
         break;
-      case 'watch':
+      case 'watch': {
         if (!conn.active) break;
-        conn.watching = msg.id;
-        conn.sent = (msg.id && this.byId.get(msg.id)?.version) || 0;
-        this.expose(msg.id ? this.byId.get(msg.id)?.container : undefined);
+        const entry = msg.id ? this.byId.get(msg.id) : undefined;
+        const current =
+          msg.generation === undefined || entry?.generation === msg.generation
+            ? entry
+            : undefined;
+        conn.watching = current?.id ?? null;
+        conn.sent = current?.version ?? 0;
+        conn.selectionOrder = ++this.selectionOrder;
+        this.syncConsole();
+        if (current && this.consumers)
+          this.send(conn, {
+            t: 'status',
+            id: current.id,
+            status: this.status(current, true),
+          });
         break;
+      }
+      case 'relationships': {
+        const entry =
+          conn.active && conn.watching === msg.id && this.byId.get(msg.id);
+        if (entry && msg.generation === entry.generation) {
+          const status = this.status(entry, true);
+          status.relationships = this.relationships(entry);
+          this.send(conn, { t: 'status', id: entry.id, status });
+        }
+        break;
+      }
       case 'history': {
         const entry = conn.active ? this.byId.get(msg.id) : undefined;
-        if (!entry) break;
-        const entries = entry.ring.map(toEntry);
-        this.send(conn, { t: 'history', id: msg.id, entries });
+        if (
+          !entry ||
+          (msg.generation !== undefined && msg.generation !== entry.generation)
+        )
+          break;
+        this.sendHistory(conn, entry, -1, msg.before);
         break;
       }
       case 'snapshot':
@@ -364,6 +592,7 @@ export class DevToolsAgent implements BlacPlugin {
     conn.active = active;
     conn.seq = 0;
     conn.watching = null;
+    this.syncConsole();
     conn.sent = 0;
     conn.created = [];
     conn.changed.clear();
@@ -373,11 +602,50 @@ export class DevToolsAgent implements BlacPlugin {
   }
 
   /** Expose the selected instance in the page console, like React's `$r`. */
-  private expose(container: Container | undefined): void {
+  private syncConsole(): void {
+    if (!this.config.exposeToConsole) return;
+    let selected: Connection | undefined;
+    for (const conn of this.connections) {
+      if (
+        conn.active &&
+        conn.watching &&
+        conn.selectionOrder > (selected?.selectionOrder ?? 0)
+      )
+        selected = conn;
+    }
+    const container = selected?.watching
+      ? this.byId.get(selected.watching)?.container
+      : undefined;
+    if (this.exposed === container) return;
+    const descriptor = Object.getOwnPropertyDescriptor(
+      globalThis,
+      CONSOLE_GLOBAL,
+    );
+    if (container) {
+      if (descriptor && !descriptor.configurable) return;
+      if (!this.exposed || descriptor?.value !== this.exposed)
+        this.previousConsole = descriptor;
+      if (
+        !Reflect.defineProperty(globalThis, CONSOLE_GLOBAL, {
+          configurable: true,
+          writable: true,
+          value: container,
+        })
+      )
+        return;
+    } else {
+      if (descriptor?.value === this.exposed) {
+        if (this.previousConsole)
+          Reflect.defineProperty(
+            globalThis,
+            CONSOLE_GLOBAL,
+            this.previousConsole,
+          );
+        else Reflect.deleteProperty(globalThis, CONSOLE_GLOBAL);
+      }
+      this.previousConsole = undefined;
+    }
     this.exposed = container;
-    const g = globalThis as Record<string, unknown>;
-    if (container) g[CONSOLE_GLOBAL] = container;
-    else delete g[CONSOLE_GLOBAL];
   }
 
   private hasActive(): boolean {
@@ -406,7 +674,8 @@ export class DevToolsAgent implements BlacPlugin {
 
       // Disposals first, so a keyed instance re-created in the same frame
       // (same id) arrives after its predecessor is gone.
-      for (const { id, at } of disposed) {
+      for (const { id, at, batch } of disposed) {
+        if (batch) this.send(conn, { t: 'changed', id, ...batch });
         this.send(conn, { t: 'disposed', id, at });
       }
       if (ephemeral.size > 0) {
@@ -416,31 +685,26 @@ export class DevToolsAgent implements BlacPlugin {
       for (const id of created) {
         const entry = this.byId.get(id);
         if (entry) this.send(conn, { t: 'created', meta: this.meta(entry) });
-        changed.delete(id);
         status.delete(id);
       }
       for (const id of status) {
         const entry = this.byId.get(id);
         if (entry) {
-          this.send(conn, { t: 'status', id, status: this.status(entry) });
+          this.send(conn, {
+            t: 'status',
+            id,
+            status: this.status(entry, conn.watching === id),
+          });
         }
       }
-      for (const [id, paths] of changed) {
+      for (const [id, batch] of changed) {
         const entry = this.byId.get(id);
         if (!entry) continue;
-        this.send(conn, {
-          t: 'changed',
-          id,
-          version: entry.version,
-          at: entry.updatedAt,
-          paths,
-        });
+        this.send(conn, { t: 'changed', id, ...batch });
         if (conn.watching !== id) continue;
-        const entries = entry.ring
-          .filter((change) => change.version > conn.sent)
-          .map(toEntry);
+        const after = conn.sent;
         conn.sent = entry.version;
-        if (entries.length > 0) this.send(conn, { t: 'history', id, entries });
+        this.sendHistory(conn, entry, after);
       }
     }
   }
@@ -452,24 +716,68 @@ export class DevToolsAgent implements BlacPlugin {
   private meta(entry: Entry): InstanceMeta {
     return {
       id: entry.id,
+      generation: entry.generation,
       className: entry.className,
       name: entry.name,
       createdAt: entry.createdAt,
       updatedAt: entry.updatedAt,
       version: entry.version,
-      ...(entry.args !== undefined && { args: serialize(entry.args) }),
+      ...(entry.args !== undefined && {
+        args: serialize(entry.args, this.config.limits, this.redact),
+      }),
       keepAlive: entry.keepAlive,
       isolated: entry.isolated,
       status: this.status(entry),
     };
   }
 
-  private status(entry: Entry): InstanceStatus {
-    const refs = this.ctx?.getRefIds(entry.baseId) ?? [];
+  private relationships(entry: Entry) {
+    const { container } = entry;
+    const { registry } = container.$blac;
+    const identity = ({ id, generation, name, className }: Entry) => ({
+      id,
+      generation,
+      name,
+      className,
+    });
+    const dependencies = [];
+    const dependents = [];
+    for (const Type of registry.getTypes()) {
+      for (const row of registry.getInstancesMap(Type).values()) {
+        if (!row.dependents?.size) continue;
+        if (row.instance === container) {
+          for (const owner of row.dependents) {
+            const source = this.byContainer.get(owner);
+            if (source) dependents.push(identity(source));
+          }
+        }
+        if (row.dependents.has(container)) {
+          const target = this.byContainer.get(row.instance);
+          if (target) dependencies.push(identity(target));
+        }
+      }
+    }
+    return { dependencies, dependents, injected: Object.keys(container.deps) };
+  }
+
+  private status(entry: Entry, watched = false): InstanceStatus {
+    const record = registration(entry);
+    const refs = record
+      ? [...record.refs.keys()]
+      : (this.ctx?.getRefIds(entry.baseId) ?? []);
     const meta = this.ctx?.getInstanceMetadata(entry.container);
     return {
-      active: entry.active || refs.length > 0,
+      active: entry.active || refs.length > 0 || !!record?.dependents?.size,
       refs,
+      ...(entry.lastRelease && { lastRelease: entry.lastRelease }),
+      ...(entry.heldSince?.size && {
+        heldSince: Object.fromEntries(entry.heldSince),
+      }),
+      ...(entry.lastInjection && { lastInjection: entry.lastInjection }),
+      ...(watched &&
+        this.consumers && {
+          consumers: this.consumers.list(entry.container),
+        }),
       hydration: meta?.hydrationStatus ?? 'idle',
       ...(meta?.hydrationError && {
         hydrationError: String(meta.hydrationError.message),
@@ -496,6 +804,7 @@ export class DevToolsAgent implements BlacPlugin {
 
   private drop(conn: Connection): void {
     if (!this.connections.delete(conn)) return;
+    this.syncConsole();
     for (const off of conn.off) off();
     conn.active = false;
   }
