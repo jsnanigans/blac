@@ -22,8 +22,9 @@
     "version-packages": "changeset version",
     "release:check": "pnpm build && (pnpm verify & pnpm test & pnpm typecheck & wait)",
     "release:status": "changeset status --verbose",
-    "release:version": "changeset version",
+    "release:version": "changeset version && pnpm --filter @blac/devtools-extension version:sync",
     "release:publish": "pnpm build && changeset publish",
+    "release:extension": "pnpm --filter @blac/devtools-extension release",
     "release": "./scripts/release.sh",
     "release:helper": "./scripts/release.sh"
   },

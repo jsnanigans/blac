@@ -40,6 +40,7 @@ show_menu() {
   echo "  6) Exit prerelease mode   - Return to stable releases"
   echo "  7) Show status            - Show current version info"
   echo "  8) Preview release        - Show which packages will bump (+ dependents)"
+  echo "  9) Publish extension      - Build and publish DevTools to the Chrome Web Store"
   echo "  q) Quit"
   echo ""
 }
@@ -90,6 +91,7 @@ case $choice in
     echo ""
     echo -e "${GREEN}Published current package versions.${NC}"
     echo "Push your version commit and any tags if you created them separately."
+    echo "Pushing a @blac/devtools-ui@* tag publishes the DevTools extension from CI."
     ;;
   5)
     echo -e "${BLUE}Entering prerelease mode...${NC}"
@@ -126,6 +128,31 @@ case $choice in
     echo -e "${BLUE}Previewing release (changed packages + dependents)...${NC}"
     echo ""
     pnpm release:status
+    ;;
+  9)
+    pnpm --silent --filter @blac/devtools-extension version:sync
+    ext_version=$(node -p "require('./apps/devtools-extension/manifest.json').version")
+    echo -e "${YELLOW}Publish DevTools extension ${ext_version} to the Chrome Web Store? CI does this on a devtools-ui tag. (y/n)${NC}"
+    read -p "" -n 1 -r confirm
+    echo ""
+    if [[ ! $confirm =~ ^[Yy]$ ]]; then
+      exit 0
+    fi
+    cws_env="${CWS_ENV_FILE:-$HOME/.config/42-dog-automation-oauth.env}"
+    if [ -f "$cws_env" ]; then
+      set -a
+      . "$cws_env"
+      set +a
+    fi
+    for var in CLIENT_ID CLIENT_SECRET REFRESH_TOKEN; do
+      if [ -z "${!var}" ]; then
+        echo -e "${RED}Missing $var${NC} (see apps/devtools-extension/README.md)"
+        exit 1
+      fi
+    done
+    pnpm release:extension
+    echo ""
+    echo -e "${GREEN}Submitted ${ext_version} for Chrome Web Store review.${NC}"
     ;;
   q|Q)
     echo -e "${GREEN}Bye!${NC}"
